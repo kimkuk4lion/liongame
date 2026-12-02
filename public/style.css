@@ -151,7 +151,10 @@ input, select { width: 100%; min-width: 0; background: #101e18; color: inherit; 
   font-weight: 700;
   text-decoration: none;
 }
-.account-login[aria-disabled="true"] { opacity: .6; }
+.login-page { width: min(100%, 420px); }
+.login-page .account-login { justify-content: center; }
+#login-status { margin: 0; text-align: center; }
+#login-status:empty { display: none; }
 .profile-details { display: grid; gap: 12px; }
 #nickname-help { color: var(--muted); }
 #profile-status:empty { display: none; }

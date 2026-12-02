@@ -2,7 +2,7 @@ import { io, Socket } from "socket.io-client";
 import StartGame from "./game/main";
 import type { Game as PhaserGame } from "phaser";
 import { TURN_SECONDS, type Difficulty } from "./constants";
-import { mountAccount, showLeaderboard, showProfile } from "./account-ui";
+import { openLoginPage, readAccountSession, showLeaderboard, showProfile } from "./account-ui";
 
 export type GameSettings = {
   mode: "practice" | "multi";
@@ -73,12 +73,12 @@ function clearNavigationTimer() {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
-  showLobby();
+  void showLobby();
 });
 
-function showLobby(notice = "") {
+async function showLobby(notice = "") {
   clearNavigationTimer();
-  screenGeneration += 1;
+  const generation = ++screenGeneration;
   screen = "main";
   roomSession = undefined;
   disposeRound?.();
@@ -89,6 +89,13 @@ function showLobby(notice = "") {
   const root = document.getElementById("game-container");
   if (!root) return;
   root.classList.remove("game-active");
+  root.innerHTML = '<main class="lobby"><p class="status" role="status">로그인 상태를 확인 중입니다…</p></main>';
+  const session = await readAccountSession().catch(() => null);
+  if (generation !== screenGeneration) return;
+  if (!session?.member) {
+    openLoginPage(new URLSearchParams(location.search).get("login") ?? undefined);
+    return;
+  }
   root.innerHTML = `
     <main class="lobby">
       <div class="home">
@@ -98,12 +105,12 @@ function showLobby(notice = "") {
           <p class="subtitle">10초 안에 조준하고 상대 구슬을 밀어내세요.</p>
         </header>
         <section class="mode-grid" aria-label="게임 모드">
-          <button id="practice" class="mode-card" disabled>
+          <button id="practice" class="mode-card">
             <strong>연습 모드</strong>
             <span>구슬 4개로 조준과 힘 조절을 익혀보세요.</span>
             <span class="mode-action">연습 시작 <span aria-hidden="true">→</span></span>
           </button>
-          <button id="multi" class="mode-card mode-card-primary" disabled>
+          <button id="multi" class="mode-card mode-card-primary">
             <strong>멀티플레이</strong>
             <span>대기실에서 방을 만들거나 참가해 2~4인 대전을 즐기세요.</span>
             <span class="mode-action">멀티플레이 입장 <span aria-hidden="true">→</span></span>
@@ -111,8 +118,7 @@ function showLobby(notice = "") {
         </section>
         <footer class="home-actions">
           <div id="account-actions">
-            <a id="kakao-login" class="account-login" href="/api/auth/kakao" aria-disabled="true">카카오 로그인</a>
-            <span id="account-nickname" hidden></span>
+            <span id="account-nickname"></span>
             <button id="my-page" class="secondary-button" type="button">마이페이지</button>
           </div>
           <button id="leaderboard" class="secondary-button">순위표</button>
@@ -123,34 +129,19 @@ function showLobby(notice = "") {
   const practice = root.querySelector<HTMLButtonElement>("#practice")!;
   const multi = root.querySelector<HTMLButtonElement>("#multi")!;
   const status = root.querySelector<HTMLElement>("#home-status")!;
+  root.querySelector("#account-nickname")!.textContent = session.member.nickname;
   status.textContent = notice;
-  void mountAccount(root).then((session) => {
-    if (!practice.isConnected) return;
-    practice.disabled = multi.disabled = false;
-    const requireLogin = () => {
-      if (session?.member) return true;
-      if (session?.loginEnabled) {
-        location.assign("/api/auth/kakao");
-      } else {
-        status.textContent = "플레이하려면 카카오 로그인이 필요합니다. 서버의 로그인 설정을 확인해 주세요.";
-      }
-      return false;
-    };
-    practice.onclick = () => {
-      if (!requireLogin()) return;
-      practice.disabled = true;
-      void startRankedPractice(practice, status);
-    };
-    multi.onclick = () => {
-      if (requireLogin()) showMultiplayer(root);
-    };
-  });
+  practice.onclick = () => {
+    practice.disabled = true;
+    void startRankedPractice(practice, status);
+  };
+  multi.onclick = () => showMultiplayer(root);
   root.querySelector("#my-page")?.addEventListener("click", () => {
     socket?.disconnect();
     socket = undefined;
     showProfile(root, () => showLobby(), () => {
       clearSession();
-      showLobby("로그아웃했습니다.");
+      openLoginPage("logout");
     });
   });
   root.querySelector("#leaderboard")?.addEventListener("click", () => {
@@ -164,7 +155,7 @@ async function startRankedPractice(button: HTMLButtonElement, status: HTMLElemen
   const current = io(SERVER_URL, { reconnection: false, withCredentials: true, timeout: 4000 });
   socket = current;
   current.on("connect_error", (error) => {
-    if (button.isConnected && error.message === "AUTH_REQUIRED") location.assign("/api/auth/kakao");
+    if (button.isConnected && error.message === "AUTH_REQUIRED") openLoginPage();
   });
   status.textContent = "순위에 반영되는 연습 경기를 준비 중입니다…";
   try {
@@ -428,7 +419,7 @@ function showMultiplayer(root: HTMLElement) {
   currentSocket.io.on("reconnect_attempt", onReconnectAttempt);
   currentSocket.on("connect_error", (error) => {
     if (error.message === "AUTH_REQUIRED") {
-      if (status.isConnected) location.assign("/api/auth/kakao");
+      if (status.isConnected) openLoginPage();
       return;
     }
     status.textContent = "멀티플레이 서버에 연결할 수 없습니다. 다시 시도하는 중입니다…";

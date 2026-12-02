@@ -9,36 +9,16 @@ async function api<T>(path: string, options?: RequestInit): Promise<T> {
   return data as T;
 }
 
-export async function mountAccount(root: HTMLElement) {
-  const loginLink = root.querySelector<HTMLAnchorElement>("#kakao-login")!;
-  const nickname = root.querySelector<HTMLElement>("#account-nickname")!;
-  const status = root.querySelector<HTMLElement>("#home-status")!;
-  let canLogin = false;
-  loginLink.addEventListener("click", (event) => {
-    if (canLogin) return;
-    event.preventDefault();
-    status.textContent = "카카오 로그인 설정과 서버 연결을 확인해 주세요.";
-  });
-  const url = new URL(location.href);
-  const login = url.searchParams.get("login");
-  if (login) {
-    status.textContent = login === "cancelled" ? "카카오 로그인을 취소했습니다." : "카카오 로그인에 실패했습니다.";
-    url.searchParams.delete("login");
-    history.replaceState(null, "", url);
+export function readAccountSession() {
+  return api<Session>("/api/auth/session");
+}
+
+export function openLoginPage(reason?: string) {
+  const url = new URL("./login.html", location.href);
+  if (reason === "cancelled" || reason === "failed" || reason === "logout") {
+    url.searchParams.set("login", reason);
   }
-  try {
-    const session = await api<Session>("/api/auth/session");
-    if (!loginLink.isConnected) return session;
-    canLogin = session.loginEnabled;
-    loginLink.hidden = Boolean(session.member);
-    loginLink.setAttribute("aria-disabled", String(!canLogin));
-    nickname.textContent = session.member?.nickname ?? "";
-    nickname.hidden = !session.member;
-    return session;
-  } catch {
-    status.textContent ||= "로그인 상태를 확인할 수 없습니다.";
-    return null;
-  }
+  location.replace(url);
 }
 
 export function showProfile(root: HTMLElement, onBack: () => void, onLogout: () => void) {
