@@ -198,6 +198,7 @@ export class System {
     turnId: number;
     turnPlayerId: number;
     deadline: number;
+    remainingMs?: number;
     pausedRemainingMs?: number;
     state: GameState;
     marbles: Marble[];
@@ -233,7 +234,7 @@ export class System {
     const remainingMs =
       state.state === "paused"
         ? (state.pausedRemainingMs ?? 0)
-        : Math.max(0, state.deadline - Date.now());
+        : Math.max(0, state.remainingMs ?? state.deadline - Date.now());
     this.turnStartedAt = Date.now() - (this.turnSeconds * 1000 - remainingMs);
     this.remainingSeconds = Math.ceil(remainingMs / 1000);
     this.lastRenderedSeconds = this.remainingSeconds;

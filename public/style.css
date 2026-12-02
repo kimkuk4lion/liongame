@@ -89,6 +89,7 @@ label, .field-label { font-weight: 700; font-size: .9rem; }
 input, select { width: 100%; min-width: 0; background: #101e18; color: inherit; }
 .lobby-sections { display: grid; gap: 16px; }
 .room-create { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: end; }
+.waiting-settings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)) auto; align-items: end; gap: 8px; }
 .room-title-field, .room-create > button { grid-column: 1 / -1; }
 .room-field { display: grid; min-width: 0; gap: 6px; }
 .room-list { display: grid; gap: 8px; list-style: none; padding: 0; margin: 0; }
@@ -212,6 +213,6 @@ input, select { width: 100%; min-width: 0; background: #101e18; color: inherit; 
 .game-guide strong { display: block; margin-bottom: 3px; color: var(--gold); }
 
 @media (max-width: 520px) {
-  .mode-grid, .room-create { grid-template-columns: 1fr; }
+  .mode-grid, .room-create, .waiting-settings { grid-template-columns: 1fr; }
   button.mode-card { min-height: 0; }
 }

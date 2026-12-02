@@ -3,6 +3,7 @@ import StartGame from "./game/main";
 import type { Game as PhaserGame } from "phaser";
 import { TURN_SECONDS, type Difficulty } from "./constants";
 import type { Hole } from "./system";
+import { DEFAULT_HOLES, MAX_HOLES, MIN_HOLES, randomHoles } from "../server/round-layout.mjs";
 import { openLoginPage, readAccountSession, showLeaderboard, showProfile } from "./account-ui";
 
 export type GameSettings = {
@@ -35,7 +36,7 @@ type LobbyRoom = {
   maxPlayers: number;
   creatorName: string;
   difficulty: Difficulty;
-  variant: "classic" | "quick";
+  holeCount: number;
 };
 const ROOMS_PER_PAGE = 5;
 const difficultyLabels: Record<Difficulty, string> = { easy: "쉬움", normal: "보통", hard: "어려움" };
@@ -43,9 +44,13 @@ const difficultyOptions = (Object.keys(TURN_SECONDS) as Difficulty[]).map((value
   `<option value="${value}" ${value === "normal" ? "selected" : ""}>${difficultyLabels[value]} · ${TURN_SECONDS[value]}초</option>`,
 ).join("");
 
-function roomSettings({ difficulty = "normal", variant }: LobbyRoom) {
-  const rules = variant === "quick" ? "빠른 대전 · 구멍 3개" : "기본 대전 · 구멍 6개";
-  return `${rules} · ${difficultyLabels[difficulty]} ${TURN_SECONDS[difficulty]}초`;
+const holeOptions = Array.from({ length: MAX_HOLES - MIN_HOLES + 1 }, (_, index) => {
+  const count = MIN_HOLES + index;
+  return `<option value="${count}" ${count === DEFAULT_HOLES ? "selected" : ""}>${count}개</option>`;
+}).join("");
+
+function roomSettings({ difficulty = "normal", holeCount = DEFAULT_HOLES }: LobbyRoom) {
+  return `구멍 ${holeCount}개 · ${difficultyLabels[difficulty]} ${TURN_SECONDS[difficulty]}초`;
 }
 
 type WaitingRoomUpdate = LobbyRoom & {
@@ -116,7 +121,7 @@ async function showLobby(notice = "") {
         <header class="hero">
           <img src="./assets/logo.png" class="logo" alt="">
           <h1>사자구슬게임</h1>
-          <p class="subtitle">10초 안에 조준하고 상대 구슬을 밀어내세요.</p>
+          <p class="subtitle">제한 시간 안에 조준하고 상대 구슬을 밀어내세요.</p>
         </header>
         <section class="mode-grid" aria-label="게임 모드">
           <button id="practice" class="mode-card">
@@ -145,10 +150,7 @@ async function showLobby(notice = "") {
   const status = root.querySelector<HTMLElement>("#home-status")!;
   root.querySelector("#account-nickname")!.textContent = session.member.nickname;
   status.textContent = notice;
-  practice.onclick = () => {
-    practice.disabled = true;
-    void startRankedPractice(practice, status);
-  };
+  practice.onclick = () => showPracticeSetup(root);
   multi.onclick = () => showMultiplayer(root);
   root.querySelector("#my-page")?.addEventListener("click", () => {
     socket?.disconnect();
@@ -165,7 +167,34 @@ async function showLobby(notice = "") {
   });
 }
 
-async function startRankedPractice(button: HTMLButtonElement, status: HTMLElement) {
+function showPracticeSetup(root: HTMLElement) {
+  root.innerHTML = `
+    <main class="lobby"><div class="flow">
+      <button id="practice-back" class="back-button" type="button">← 메인으로</button>
+      <h1>연습 모드</h1>
+      <form id="practice-settings" class="panel">
+        <label for="practice-difficulty">난이도</label>
+        <select id="practice-difficulty" name="difficulty">${difficultyOptions}</select>
+        <label for="practice-hole-count">구멍 개수</label>
+        <select id="practice-hole-count" name="holeCount">${holeOptions}</select>
+        <button type="submit">연습 시작</button>
+        <p class="status" role="status"></p>
+      </form>
+    </div></main>`;
+  root.querySelector<HTMLButtonElement>("#practice-back")!.onclick = () => { void showLobby(); };
+  const form = root.querySelector<HTMLFormElement>("#practice-settings")!;
+  const button = form.querySelector("button")!;
+  const status = form.querySelector("p")!;
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    if (button.disabled) return;
+    const values = new FormData(form);
+    button.disabled = true;
+    void startRankedPractice(button, status, String(values.get("difficulty")), Number(values.get("holeCount")));
+  };
+}
+
+async function startRankedPractice(button: HTMLButtonElement, status: HTMLElement, difficulty: string, holeCount: number) {
   const current = io(SERVER_URL, { reconnection: false, withCredentials: true, timeout: 4000 });
   socket = current;
   current.on("connect_error", (error) => {
@@ -173,7 +202,7 @@ async function startRankedPractice(button: HTMLButtonElement, status: HTMLElemen
   });
   status.textContent = "순위에 반영되는 연습 경기를 준비 중입니다…";
   try {
-    const result = await current.timeout(5000).emitWithAck("practice:start", {});
+    const result = await current.timeout(5000).emitWithAck("practice:start", { difficulty, holeCount });
     if (!button.isConnected) {
       current.disconnect();
       return;
@@ -225,11 +254,8 @@ function showMultiplayer(root: HTMLElement) {
               <select id="count" name="count"><option value="2">2명</option><option value="3">3명</option><option value="4">4명</option></select>
             </div>
             <div class="room-field">
-              <label for="room-variant">대전 방식</label>
-              <select id="room-variant" name="variant">
-                <option value="classic">기본 · 6개</option>
-                <option value="quick">빠른 · 3개</option>
-              </select>
+              <label for="room-hole-count">구멍 개수</label>
+              <select id="room-hole-count" name="holeCount">${holeOptions}</select>
             </div>
             <div class="room-field">
               <label for="room-difficulty">난이도</label>
@@ -435,7 +461,7 @@ function showMultiplayer(root: HTMLElement) {
     if (generation === screenGeneration && screen === "waiting" && !leavingToMain) {
       requestPending = false;
       createButton.disabled = true;
-      root.querySelectorAll<HTMLButtonElement>("#room-ready, #lobby-start-button")
+      root.querySelectorAll<HTMLButtonElement>("#room-ready, #lobby-start-button, #waiting-settings button")
         .forEach((button) => { button.disabled = true; });
       publicRooms.clear();
       renderRoomList();
@@ -531,7 +557,7 @@ function showMultiplayer(root: HTMLElement) {
     setActions(true);
     currentSocket.emit(
       "room:create",
-      { title, maxPlayers: Number(form.get("count")), difficulty: form.get("difficulty"), variant: form.get("variant") },
+      { title, maxPlayers: Number(form.get("count")), difficulty: form.get("difficulty"), holeCount: Number(form.get("holeCount")) },
       (result: { ok: boolean; error?: string; playerId?: number; reconnectToken?: string }) => {
         if (!result?.ok) onError(result?.error || "방 생성에 실패했습니다.");
       },
@@ -570,6 +596,18 @@ function waitingPanel(hidden = false) {
         <span id="waiting-count"></span>
       </div>
       <p id="waiting-rules" class="room-hint"></p>
+      <form id="waiting-settings" class="waiting-settings" hidden>
+        <div class="room-field">
+          <label for="waiting-difficulty">난이도</label>
+          <select id="waiting-difficulty" name="difficulty">${difficultyOptions}</select>
+        </div>
+        <div class="room-field">
+          <label for="waiting-hole-count">구멍 개수</label>
+          <select id="waiting-hole-count" name="holeCount">${holeOptions}</select>
+        </div>
+        <button type="submit">설정 적용</button>
+      </form>
+      <p id="waiting-unsaved" class="room-hint" role="status" hidden>경기를 시작하기 전에 변경한 설정을 적용해 주세요.</p>
       <ul id="waiting-players" class="player-list" aria-label="참가자"></ul>
       <button id="room-ready" type="button" hidden>준비하기</button>
       <button id="lobby-start-button" type="button" hidden>게임 시작</button>
@@ -608,6 +646,53 @@ function renderWaitingRoom(
   const isFull = room.count >= room.maxPlayers;
   const allReady = room.players?.every((player) => player.connected && player.ready);
   const waiting = room.status === "waiting";
+  const settingsForm = root.querySelector<HTMLFormElement>("#waiting-settings")!;
+  const difficultyInput = settingsForm.querySelector<HTMLSelectElement>("#waiting-difficulty")!;
+  const holeInput = settingsForm.querySelector<HTMLSelectElement>("#waiting-hole-count")!;
+  const saveSettings = settingsForm.querySelector("button")!;
+  const savedDifficulty = room.difficulty ?? "normal";
+  const savedHoleCount = String(room.holeCount ?? DEFAULT_HOLES);
+  const currentSettings = `${savedDifficulty}/${savedHoleCount}`;
+  settingsForm.hidden = !isHost || !waiting;
+  if (settingsForm.dataset.current !== currentSettings) {
+    settingsForm.dataset.current = currentSettings;
+    difficultyInput.value = savedDifficulty;
+    holeInput.value = savedHoleCount;
+  }
+  const updateSettingsControls = () => {
+    const pending = settingsForm.dataset.pending === "true";
+    const changed = Boolean(isHost && waiting &&
+      (difficultyInput.value !== savedDifficulty || holeInput.value !== savedHoleCount));
+    root.querySelector<HTMLElement>("#waiting-unsaved")!.hidden = !changed;
+    saveSettings.disabled = !socket.connected || pending || !changed;
+    difficultyInput.disabled = holeInput.disabled = !socket.connected || pending;
+    button.disabled = !socket.connected || !isFull || !allReady || pending || changed;
+  };
+  settingsForm.onchange = updateSettingsControls;
+  settingsForm.onsubmit = async (event) => {
+    event.preventDefault();
+    if (saveSettings.disabled || !isHost || !waiting) return;
+    settingsForm.dataset.pending = "true";
+    updateSettingsControls();
+    let updated: WaitingRoomUpdate | undefined;
+    let message: string | undefined;
+    try {
+      const result = await socket.timeout(3000).emitWithAck("room:settings", {
+        roomId: room.roomId, difficulty: difficultyInput.value, holeCount: Number(holeInput.value),
+      });
+      if (!result?.ok) throw new Error(result?.error || "경기 설정을 저장하지 못했습니다.");
+      updated = result.room;
+    } catch {
+      message = "경기 설정을 저장하지 못했습니다. 다시 시도해 주세요.";
+    } finally {
+      delete settingsForm.dataset.pending;
+      if (settingsForm.isConnected) {
+        if (updated) renderWaitingRoom(root, socket, updated, status);
+        else updateSettingsControls();
+        if (message) status.textContent = message;
+      }
+    }
+  };
   readyButton.hidden = !me || Boolean(isHost) || !waiting;
   readyButton.disabled = !socket.connected || !me?.connected;
   readyButton.textContent = me?.ready ? "준비 취소" : "준비하기";
@@ -624,15 +709,16 @@ function renderWaitingRoom(
     }
   };
   button.hidden = !isHost || !waiting;
-  button.disabled = !socket.connected || !isFull || !allReady;
+  updateSettingsControls();
   status.textContent = !isFull
     ? `${room.maxPlayers - room.count}명 더 입장하면 시작할 수 있습니다.`
     : !allReady ? "참가자가 모두 준비하면 시작할 수 있습니다."
       : isHost ? "모든 참가자가 준비했습니다." : "방장이 게임을 시작할 때까지 기다려 주세요.";
   button.onclick = () => {
+    if (button.disabled) return;
     button.disabled = true;
     socket.emit("room:start", { roomId: room.roomId }, (result: { ok: boolean }) => {
-      if (!result?.ok) button.disabled = !socket.connected || !isFull || !allReady;
+      if (!result?.ok) updateSettingsControls();
     });
   };
 }
@@ -807,14 +893,18 @@ function start(settings: GameSettings, showGuide = true) {
       <div class="result-controls">
         <label for="rematch-difficulty">다음 경기 난이도</label>
         <select id="rematch-difficulty">${difficultyOptions}</select>
+        <label for="rematch-hole-count">구멍 개수</label>
+        <select id="rematch-hole-count">${holeOptions}</select>
         <button type="submit">재대결</button>
       </div>
       <p class="status" role="status"></p>`;
     const controls = form.querySelector<HTMLElement>(".result-controls")!;
-    const difficulty = form.querySelector("select")!;
+    const difficulty = form.querySelector<HTMLSelectElement>("#rematch-difficulty")!;
+    const holeCount = form.querySelector<HTMLSelectElement>("#rematch-hole-count")!;
     const rematch = form.querySelector("button")!;
     const status = form.querySelector("p")!;
     difficulty.value = settings.difficulty ?? "normal";
+    holeCount.value = String(settings.holes?.length ?? DEFAULT_HOLES);
     let pending = false;
     updateActions = () => {
       const isHost = !currentSocket || room.hostId === settings.playerId;
@@ -830,7 +920,7 @@ function start(settings: GameSettings, showGuide = true) {
       if (!active || controls.hidden || rematch.disabled) return;
       const selected = difficulty.value as Difficulty;
       if (!currentSocket) {
-        start({ ...settings, difficulty: selected });
+        start({ ...settings, difficulty: selected, holes: randomHoles(Number(holeCount.value)) });
         return;
       }
       pending = true;
@@ -841,6 +931,7 @@ function start(settings: GameSettings, showGuide = true) {
           roomId: settings.roomId,
           gameId: settings.gameId,
           difficulty: selected,
+          holeCount: Number(holeCount.value),
         });
         if (!result?.ok) throw new Error(result?.error || "재대결을 시작할 수 없습니다.");
       } catch (error) {

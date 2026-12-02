@@ -158,17 +158,7 @@ export class Game extends Scene {
       system.applyServerState(initialState);
     }
 
-    const onState = (state: {
-      version: number;
-      gameId: number;
-      turnId: number;
-      turnPlayerId: number;
-      deadline: number;
-      pausedRemainingMs?: number;
-      state: "wait_move" | "moving" | "paused" | "finished";
-      marbles: Marble[];
-      winnerId?: number;
-    }) => {
+    const onState = (state: Parameters<System["applyServerState"]>[0]) => {
       if (state.gameId !== this.settings.gameId || state.version <= this.latestVersion) return;
       this.latestVersion = state.version;
       this.settings.turnId = state.turnId;
