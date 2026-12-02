@@ -66,6 +66,7 @@ export class System {
   private lastRenderedSeconds: number;
   private serverAnimationToken = 0;
   private serverAnimatingTurn = false;
+  private serverMarbles?: readonly Marble[];
 
   constructor(
     playerIds: number[],
@@ -157,6 +158,10 @@ export class System {
     };
   }
 
+  getShotMarbles(): readonly Marble[] {
+    return this.serverMarbles ?? this.marbles;
+  }
+
   render() {
     if (this.destroyed) return;
     this.renderFunction(this.getSnapshot());
@@ -193,6 +198,7 @@ export class System {
     winnerId?: number;
   }) {
     if (this.destroyed) return;
+    this.serverMarbles = state.marbles;
     const previousPositions = new Map(
       this.marbles.map((marble) => [marble.id, { x: marble.x, y: marble.y }]),
     );

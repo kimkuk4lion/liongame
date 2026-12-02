@@ -2,6 +2,7 @@ import { createServer } from "node:http";
 import { randomBytes, randomUUID } from "node:crypto";
 import { Server } from "socket.io";
 import { createAccounts } from "./accounts.mjs";
+import { firstShotContact } from "./shot-contact.mjs";
 
 const port = Number(process.env.PORT) || 3001;
 const origins = (process.env.CORS_ORIGIN ||
@@ -28,8 +29,6 @@ const RECONNECT_GRACE_MS = 30_000;
 const WIDTH = 600;
 const HEIGHT = 1300;
 const MAX_MOVE_DISTANCE = 200;
-const MARBLE_RADIUS = 12.5;
-const HOLE_RADIUS = 17.5;
 const MIN_COORDINATE = 10;
 const PUSH_DISTANCE_BASE = 20;
 const PUSH_DISTANCE_PER_FORCE = 0.8;
@@ -61,33 +60,6 @@ const finiteCoordinate = (value, min, max) =>
 const validRequestId = (value) =>
   typeof value === "string" && value.length > 0 && value.length <= MAX_REQUEST_ID_LENGTH;
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
-function segmentDistance(startX, startY, endX, endY, pointX, pointY) {
-  const dx = endX - startX;
-  const dy = endY - startY;
-  const lengthSquared = dx * dx + dy * dy;
-  const projection =
-    lengthSquared === 0
-      ? 0
-      : Math.max(0, Math.min(1, ((pointX - startX) * dx + (pointY - startY) * dy) / lengthSquared));
-  const closestX = startX + dx * projection;
-  const closestY = startY + dy * projection;
-  return Math.hypot(pointX - closestX, pointY - closestY);
-}
-
-function firstContactOnSegment(startX, startY, endX, endY, pointX, pointY, radius) {
-  const dx = endX - startX;
-  const dy = endY - startY;
-  const lengthSquared = dx * dx + dy * dy;
-  if (lengthSquared === 0) return undefined;
-  const t = ((pointX - startX) * dx + (pointY - startY) * dy) / lengthSquared;
-  const clampedT = Math.max(0, Math.min(1, t));
-  const contactX = startX + dx * clampedT;
-  const contactY = startY + dy * clampedT;
-  const distance = Math.hypot(pointX - contactX, pointY - contactY);
-  if (distance > radius) return undefined;
-  return { t: clampedT, x: contactX, y: contactY };
-}
-
 function lobbyEntry(roomId, room) {
   return {
     roomId,
@@ -706,6 +678,7 @@ io.on("connection", (socket) => {
     room.moving = true;
     const startX = current.x;
     const startY = current.y;
+    const contact = firstShotContact(current, { x, y }, room.state.marbles, HOLES[current.hole]);
     current.x = x;
     current.y = y;
     current.inHole = false;
@@ -713,45 +686,10 @@ io.on("connection", (socket) => {
     const shotDx = x - startX;
     const shotDy = y - startY;
     const shotDistance = Math.hypot(shotDx, shotDy) || 1;
-    let firstMarbleHit;
-    for (const other of room.state.marbles) {
-      if (other.id === current.id || !other.alive) continue;
-      const contact = firstContactOnSegment(
-        startX,
-        startY,
-        x,
-        y,
-        other.x,
-        other.y,
-        MARBLE_RADIUS * 2,
-      );
-      if (!contact) continue;
-      if (!firstMarbleHit || contact.t < firstMarbleHit.t) {
-        firstMarbleHit = { other, ...contact };
-      }
-    }
-    let firstHoleHit;
-    if (!current.lion) {
-      const hole = HOLES[current.hole];
-      if (hole) {
-        const contact = firstContactOnSegment(
-          startX,
-          startY,
-          x,
-          y,
-          hole.x,
-          hole.y,
-          HOLE_RADIUS + MARBLE_RADIUS,
-        );
-        if (contact) firstHoleHit = { hole, ...contact };
-      }
-    }
-    const marbleBeforeHole =
-      firstMarbleHit && (!firstHoleHit || firstMarbleHit.t <= firstHoleHit.t);
-    if (marbleBeforeHole) {
-      current.x = firstMarbleHit.x;
-      current.y = firstMarbleHit.y;
-      const other = firstMarbleHit.other;
+    if (contact?.kind === "marble") {
+      current.x = contact.x;
+      current.y = contact.y;
+      const other = contact.target;
       if (current.lion) {
         other.alive = false;
         current.score += 2;
@@ -761,8 +699,8 @@ io.on("connection", (socket) => {
       } else {
         current.score += 1;
         other.inHole = false;
-        const hitX = other.x - firstMarbleHit.x;
-        const hitY = other.y - firstMarbleHit.y;
+        const hitX = other.x - contact.x;
+        const hitY = other.y - contact.y;
         const hitDistance = Math.hypot(hitX, hitY);
         const directionX = hitDistance > 0 ? hitX / hitDistance : shotDx / shotDistance;
         const directionY = hitDistance > 0 ? hitY / hitDistance : shotDy / shotDistance;
@@ -778,10 +716,10 @@ io.on("connection", (socket) => {
           HEIGHT - MIN_COORDINATE,
         );
       }
-    } else if (firstHoleHit && current.alive) {
+    } else if (contact?.kind === "hole" && current.alive) {
       current.score += 2;
-      current.x = firstHoleHit.hole.x;
-      current.y = firstHoleHit.hole.y;
+      current.x = contact.target.x;
+      current.y = contact.target.y;
       current.hole += 1;
       current.inHole = current.hole < HOLES.length;
       current.lion = current.hole >= HOLES.length;

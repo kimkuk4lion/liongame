@@ -1,10 +1,21 @@
 import type { Socket } from "socket.io-client";
 import { Scene } from "phaser";
+import { firstShotContact } from "../../../server/shot-contact.mjs";
 import { AIM_SENSITIVITY, GAME_HEIGHT, GAME_WIDTH, TURN_SECONDS } from "../../constants";
 import type { GameSettings } from "../../main";
 import { Marble, RenderArgs, System } from "../../system";
 
 const MIN_PULL_DISTANCE = 6;
+const MIN_SHOT_DISTANCE = 8;
+
+type TurnHud = {
+  description: Phaser.GameObjects.Text;
+  details: Phaser.GameObjects.Text;
+  timer: Phaser.GameObjects.Text;
+  activeRing: Phaser.GameObjects.Arc;
+  goalRing: Phaser.GameObjects.Arc;
+  goalNumber: Phaser.GameObjects.Text;
+};
 
 export class Game extends Scene {
   static initialSettings?: GameSettings;
@@ -44,19 +55,43 @@ export class Game extends Scene {
   create() {
     const marbleImages: Phaser.GameObjects.Image[] = [];
     const labels: Phaser.GameObjects.Text[] = [];
-    const description = this.add
-      .text(18, 18, "", {
-        color: "#f7f1df",
-        fontSize: 22,
-        fontStyle: "bold",
-        backgroundColor: "#192c25",
-        padding: { x: 10, y: 8 },
-      })
-      .setDepth(10);
+    this.add.rectangle(300, 44, 580, 72, 0x192c25).setDepth(9);
+    const description = this.add.text(22, 16, "", {
+      color: "#f7f1df",
+      fontSize: 24,
+      fontStyle: "bold",
+      maxLines: 1,
+      wordWrap: { width: 320, useAdvancedWrap: true },
+    }).setDepth(10);
+    const details = this.add.text(22, 48, "", {
+      color: "#f1cc83",
+      fontSize: 22,
+      fontStyle: "bold",
+    }).setDepth(10);
+    const timer = this.add.text(423, 18, "", {
+      color: "#f7f1df",
+      fontSize: 26,
+      fontStyle: "bold",
+    }).setOrigin(1, 0).setDepth(10);
+    const activeRing = this.add.circle(0, 0, 19).setStrokeStyle(3, 0xdb9d33).setDepth(2);
+    const goalRing = this.add.circle(0, 0, 25).setStrokeStyle(4, 0xdb9d33).setDepth(2);
+    const goalNumber = this.add.text(0, 0, "", {
+      color: "#ffe2a9",
+      fontSize: 23,
+      fontStyle: "bold",
+      stroke: "#192c25",
+      strokeThickness: 3,
+    }).setOrigin(0.5).setDepth(3);
+    const hud = { description, details, timer, activeRing, goalRing, goalNumber };
+    this.add.text(18, 88, "구멍 +2  ·  타격 +1  ·  사자로 탈락시키기 +2", {
+      color: "#31483b",
+      fontSize: 18,
+    }).setDepth(9);
     const powerText = this.add
-      .text(18, 86, "", {
+      .text(10, 84, "", {
         color: "#f1cc83",
         fontSize: 18,
+        fixedWidth: 580,
         backgroundColor: "#192c25",
         padding: { x: 8, y: 5 },
       })
@@ -84,10 +119,6 @@ export class Game extends Scene {
       )
         this.settings.onExit?.();
     });
-    const guideLine = this.add
-      .line(0, 0, 0, 0, 0, 0, 0xff0000, 0.3)
-      .setDepth(3)
-      .setLineWidth(20, 1);
     const aimLine = this.add
       .line(0, 0, 0, 0, 0, 0x1d70ff, 0.8)
       .setDepth(4)
@@ -108,7 +139,7 @@ export class Game extends Scene {
       (args) => {
         if (this.aim && (args.turn !== this.aim.turn || args.state !== "wait_move" || args.remainingSeconds === 0))
           this.cancelAim(aimLine, pullLine, trajectory, powerText);
-        this.render(args, marbleImages, labels, description, guideLine);
+        this.render(args, marbleImages, labels, hud);
       },
       this.settings.names,
       Boolean(this.settings.socket),
@@ -219,31 +250,46 @@ export class Game extends Scene {
       const current = snapshot.marbles.find((marble) => marble.id === snapshot.turn);
       if (!current) return;
       const { x, y, pulled, travel } = aimTarget(current, pointer);
+      const contact = travel >= MIN_SHOT_DISTANCE
+        ? firstShotContact(current, { x, y }, system.getShotMarbles(), snapshot.holes[current.hole])
+        : undefined;
+      const end = contact?.kind === "hole" ? contact.target : contact ?? { x, y };
+      const distance = Math.hypot(end.x - current.x, end.y - current.y);
+      const collisionLabel = contact?.kind === "marble" ? `\n예상 첫 충돌  ${contact.target.name}`
+        : contact?.kind === "hole" ? `\n예상 첫 충돌  ${contact.target.id + 1}번 구멍` : "";
       powerText
-        .setText(`당긴 거리 ${Math.round(pulled)} px  ·  예상 이동 ${Math.round(travel)} px  ·  힘 ${Math.round(travel / 2)}%`)
+        .setText(`당긴 거리 ${Math.round(pulled)} px  ·  예상 이동 ${Math.round(distance)} px  ·  힘 ${Math.round(travel / 2)}%${collisionLabel}`)
         .setVisible(true);
-      aimLine.setTo(current.x, current.y, x, y).setVisible(travel >= 8);
+      const pathEnd = contact ?? end;
+      aimLine.setTo(current.x, current.y, pathEnd.x, pathEnd.y).setVisible(travel >= MIN_SHOT_DISTANCE);
       pullLine.setTo(current.x, current.y, pointer.x, pointer.y).setVisible(true);
-      drawTrajectory(current.x, current.y, x, y, travel);
+      if (travel < MIN_SHOT_DISTANCE) {
+        trajectory.clear().setVisible(false);
+        return;
+      }
+      drawTrajectory(current.x, current.y, pathEnd.x, pathEnd.y);
+      trajectory.strokeCircle(end.x, end.y, 9);
+      if (contact) {
+        trajectory.lineStyle(4, 0xa93e20, 1);
+        trajectory.strokeCircle(contact.target.x, contact.target.y, contact.kind === "hole" ? 31 : 23);
+      }
     };
     const drawTrajectory = (
       startX: number,
       startY: number,
       endX: number,
       endY: number,
-      length: number,
     ) => {
-      trajectory.clear().setVisible(length >= 8);
-      if (length < 8) return;
-      const unitX = (endX - startX) / length;
-      const unitY = (endY - startY) / length;
+      trajectory.clear().setVisible(true);
+      const length = Math.hypot(endX - startX, endY - startY);
+      const unitX = (endX - startX) / (length || 1);
+      const unitY = (endY - startY) / (length || 1);
       trajectory.lineStyle(2, 0x1359ae, 1);
       for (let distance = 25; distance < length - 10; distance += 25) {
         const x = startX + unitX * distance;
         const y = startY + unitY * distance;
         trajectory.lineBetween(x - unitY * 5, y + unitX * 5, x + unitY * 5, y - unitX * 5);
       }
-      trajectory.strokeCircle(endX, endY, 9);
     };
     this.input.on("pointerdown", (pointer: Phaser.Input.Pointer) => {
       if (this.aborted || this.aim || pendingShot || (!pointer.wasTouch && pointer.button !== 0)) return;
@@ -270,7 +316,7 @@ export class Game extends Scene {
       )
         return;
       const { x, y, travel } = aimTarget(current, pointer);
-      if (travel < 8) return;
+      if (travel < MIN_SHOT_DISTANCE) return;
       if (this.socket) {
         if (!this.socket.connected) return;
         const requestId = `${this.settings.gameId}-${this.settings.turnId}-${++this.requestSequence}`;
@@ -335,8 +381,7 @@ export class Game extends Scene {
     args: RenderArgs,
     marbleImages: Phaser.GameObjects.Image[],
     labels: Phaser.GameObjects.Text[],
-    description: Phaser.GameObjects.Text,
-    guideLine: Phaser.GameObjects.Line,
+    { description, details, timer, activeRing, goalRing, goalNumber }: TurnHud,
   ) {
     if (marbleImages.length === 0) {
       args.marbles.forEach(() => {
@@ -359,15 +404,34 @@ export class Game extends Scene {
     }
 
     const current = args.marbles.find((marble) => marble.id === args.turn);
+    const playing = args.state !== "finished" && Boolean(current?.alive);
+    const goal = playing && current && !current.lion ? args.holes[current.hole] : undefined;
     description.setText(
       args.winner
         ? `${args.winner.name}님이 우승했습니다!`
         : args.state === "paused"
-          ? "연결이 끊긴 플레이어를 기다리는 중입니다."
-          : current
-            ? `${current.name}님의 차례 · ${args.remainingSeconds}초\n구멍 +2 타격 +1 사자 처치 +2`
+          ? "재접속을 기다리는 중"
+          : playing && current
+            ? current.id === this.settings.playerId && this.settings.mode === "multi"
+              ? `내 차례 · ${current.name}` : `${current.name}님의 차례`
             : "게임이 종료되었습니다.",
     );
+    details.setText(
+      playing && current
+        ? `점수 ${current.score}점  ·  ${current.lion ? "사자구슬" : `사자 변신까지 ${Math.max(0, args.holes.length - current.hole)}개`}`
+        : "",
+    );
+    timer
+      .setText(args.state === "paused" ? "일시정지" : playing ? `${args.remainingSeconds}초` : "")
+      .setColor(playing && args.state !== "paused" && args.remainingSeconds <= 3 ? "#ffb49a" : "#f7f1df");
+    activeRing.setVisible(playing);
+    if (playing && current) activeRing.setPosition(current.x, current.y);
+    goalRing.setVisible(Boolean(goal));
+    goalNumber.setVisible(Boolean(goal));
+    if (goal) {
+      goalRing.setPosition(goal.x, goal.y);
+      goalNumber.setPosition(goal.x, goal.y).setText(String(goal.id + 1));
+    }
     args.marbles.forEach((marble, i) => {
       const image = marbleImages[i];
       const label = labels[i];
@@ -375,14 +439,6 @@ export class Game extends Scene {
       image.setAlpha(marble.alive ? 1 : 0);
       label.setPosition(marble.x, marble.y - 18).setText(`${marble.name} · ${marble.score}`);
       label.setAlpha(marble.alive ? (marble.id === args.turn ? 1 : 0.65) : 0);
-      if (marble.id === args.turn && marble.alive && args.state !== "finished") {
-        const hole = args.holes[marble.hole];
-        if (hole) {
-          guideLine.setTo(marble.x, marble.y, hole.x, hole.y).setAlpha(1);
-        } else {
-          guideLine.setAlpha(0);
-        }
-      }
     });
 
     if (args.state === "finished" && !this.children.getByName("scoreboard")) {
