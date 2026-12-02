@@ -22,6 +22,7 @@ export default defineConfig({
   build: {
     outDir: "docs",
     rollupOptions: {
+      input: { main: "index.html", login: "login.html" },
       output: {
         manualChunks: {
           phaser: ["phaser"],

@@ -2,6 +2,8 @@ import { createServer } from "node:http";
 import { randomBytes, randomUUID } from "node:crypto";
 import { Server } from "socket.io";
 import { createAccounts } from "./accounts.mjs";
+import { firstShotContact } from "./shot-contact.mjs";
+import { DEFAULT_HOLES, randomHoles, validHoleCount } from "./round-layout.mjs";
 
 const port = Number(process.env.PORT) || 3001;
 const origins = (process.env.CORS_ORIGIN ||
@@ -28,8 +30,6 @@ const RECONNECT_GRACE_MS = 30_000;
 const WIDTH = 600;
 const HEIGHT = 1300;
 const MAX_MOVE_DISTANCE = 200;
-const MARBLE_RADIUS = 12.5;
-const HOLE_RADIUS = 17.5;
 const MIN_COORDINATE = 10;
 const PUSH_DISTANCE_BASE = 20;
 const PUSH_DISTANCE_PER_FORCE = 0.8;
@@ -39,14 +39,7 @@ const MAX_REQUEST_ID_LENGTH = 64;
 const CREATE_ROOM_RATE_LIMIT = { max: 3, windowMs: 10_000 };
 const JOIN_ROOM_RATE_LIMIT = { max: 8, windowMs: 10_000 };
 const MOVE_RATE_LIMIT = { max: 20, windowMs: 2_000 };
-const HOLES = [
-  { x: 300, y: 950 },
-  { x: 300, y: 700 },
-  { x: 300, y: 400 },
-  { x: 500, y: 400 },
-  { x: 100, y: 400 },
-  { x: 300, y: 150 },
-];
+const validDifficulty = (value) => typeof value === "string" && Object.hasOwn(TURN_LIMITS, value);
 
 const sessionTokenOf = (value) =>
   typeof value === "string" && /^[a-f0-9]{64}$/.test(value) ? value : "";
@@ -61,33 +54,6 @@ const finiteCoordinate = (value, min, max) =>
 const validRequestId = (value) =>
   typeof value === "string" && value.length > 0 && value.length <= MAX_REQUEST_ID_LENGTH;
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
-function segmentDistance(startX, startY, endX, endY, pointX, pointY) {
-  const dx = endX - startX;
-  const dy = endY - startY;
-  const lengthSquared = dx * dx + dy * dy;
-  const projection =
-    lengthSquared === 0
-      ? 0
-      : Math.max(0, Math.min(1, ((pointX - startX) * dx + (pointY - startY) * dy) / lengthSquared));
-  const closestX = startX + dx * projection;
-  const closestY = startY + dy * projection;
-  return Math.hypot(pointX - closestX, pointY - closestY);
-}
-
-function firstContactOnSegment(startX, startY, endX, endY, pointX, pointY, radius) {
-  const dx = endX - startX;
-  const dy = endY - startY;
-  const lengthSquared = dx * dx + dy * dy;
-  if (lengthSquared === 0) return undefined;
-  const t = ((pointX - startX) * dx + (pointY - startY) * dy) / lengthSquared;
-  const clampedT = Math.max(0, Math.min(1, t));
-  const contactX = startX + dx * clampedT;
-  const contactY = startY + dy * clampedT;
-  const distance = Math.hypot(pointX - contactX, pointY - contactY);
-  if (distance > radius) return undefined;
-  return { t: clampedT, x: contactX, y: contactY };
-}
-
 function lobbyEntry(roomId, room) {
   return {
     roomId,
@@ -95,6 +61,8 @@ function lobbyEntry(roomId, room) {
     count: room.players.length,
     maxPlayers: room.maxPlayers,
     creatorName: room.creatorName,
+    difficulty: room.difficulty,
+    holeCount: room.holeCount,
   };
 }
 
@@ -104,7 +72,10 @@ function roomSummary(roomId, room) {
     hostId: room.hostId,
     status: room.status,
     rematchReady: canRematch(room),
-    players: room.players.map(({ id, name }) => ({ id, name, isHost: id === room.hostId })),
+    players: room.players.map(({ id, name, ready, status }) => ({
+      id, name, isHost: id === room.hostId, ready: id === room.hostId || Boolean(ready),
+      connected: status === "connected",
+    })),
   };
 }
 
@@ -123,6 +94,7 @@ function gameStartData(roomId, room, player) {
     deadline: room.deadline,
     hostId: room.hostId,
     difficulty: room.difficulty,
+    holes: room.state.holes,
     rematchReady: canRematch(room),
     players: room.state.marbles.map(({ id, name }) => ({ id, name })),
     state: snapshot(room),
@@ -178,6 +150,7 @@ function snapshot(room) {
     turnId: room.turnId,
     turnPlayerId: room.turnPlayerId,
     deadline: room.paused ? 0 : room.deadline,
+    remainingMs: Math.max(0, room.deadline - Date.now()),
     pausedRemainingMs: room.paused ? room.pausedRemainingMs : 0,
     state:
       room.status === "finished"
@@ -209,6 +182,7 @@ function resetGameState(room) {
   room.lastRequestId = "";
   room.state = {
     winnerId: undefined,
+    holes: randomHoles(room.holeCount),
     marbles: room.players.map((player, index) => ({
       id: player.id,
       name: player.name,
@@ -371,6 +345,7 @@ function markDisconnected(socket, requestedRoom) {
   if (!room || !player || player.status === "eliminated") return;
   player.socketId = undefined;
   player.status = "disconnected";
+  player.ready = false;
   socketRooms.delete(socket.id);
   io.to(id).emit("player:disconnected", { playerId: player.id, graceMs: RECONNECT_GRACE_MS });
   pauseForDisconnect(id, room, player);
@@ -465,18 +440,23 @@ io.on("connection", (socket) => {
     return true;
   };
 
-  socket.on("practice:start", (_payload, ack) => {
+  socket.on("practice:start", (payload, ack) => {
     const { id: memberId, nickname } = socket.data.member;
     if (socketRooms.has(socket.id) || rooms.size >= MAX_ROOM_COUNT ||
         !allowRate("create", CREATE_ROOM_RATE_LIMIT)) {
       return emitAck(ack, { ok: false, error: "기록을 저장하는 연습 경기를 시작할 수 없습니다." });
+    }
+    const difficulty = payload?.difficulty ?? "normal";
+    const holeCount = payload?.holeCount ?? DEFAULT_HOLES;
+    if (!validDifficulty(difficulty) || !validHoleCount(holeCount)) {
+      return emitAck(ack, { ok: false, error: "난이도와 구멍 개수를 확인해 주세요." });
     }
     const id = randomUUID();
     const players = Array.from({ length: 4 }, (_, i) => ({
       id: i, name: `${nickname} ${i + 1}`, status: "connected", socketId: socket.id,
     }));
     const room = {
-      hostId: 0, maxPlayers: 4, gameId: 0, difficulty: "normal", players, practiceMemberId: memberId,
+      hostId: 0, maxPlayers: 4, gameId: 0, difficulty, holeCount, players, practiceMemberId: memberId,
     };
     rooms.set(id, room);
     socketRooms.set(socket.id, id);
@@ -491,14 +471,15 @@ io.on("connection", (socket) => {
       return emitError(socket, "요청이 너무 많습니다. 잠시 후 다시 시도하세요.", ack);
     if (socketRooms.has(socket.id)) return emitError(socket, "먼저 현재 방에서 나가세요.", ack);
     const maxPlayers = Number(payload?.maxPlayers);
+    const difficulty = payload?.difficulty ?? "normal";
+    const holeCount = payload?.holeCount ?? DEFAULT_HOLES;
+    if (!validDifficulty(difficulty) || !validHoleCount(holeCount)) {
+      return emitError(socket, "구멍 개수와 난이도를 확인해 주세요.", ack);
+    }
     const title = typeof payload?.title === "string" ? payload.title.trim() : "";
     if (!title || title.length > 40 || /[\p{Cc}]/u.test(title))
       return emitError(socket, "방 제목은 1~40자로 입력해 주세요.", ack);
-    if (
-      !Number.isInteger(maxPlayers) ||
-      maxPlayers < 2 ||
-      maxPlayers > 4
-    )
+    if (!Number.isInteger(maxPlayers) || maxPlayers < 2 || maxPlayers > 4)
       return emitError(socket, "인원수는 2~4명이어야 합니다.", ack);
     if (rooms.size >= MAX_ROOM_COUNT)
       return emitError(socket, "생성 가능한 방 한도를 초과했습니다.", ack);
@@ -531,7 +512,8 @@ io.on("connection", (socket) => {
       turnId: 0,
       turnPlayerId: 0,
       deadline: 0,
-      difficulty: "normal",
+      difficulty,
+      holeCount,
       moving: false,
       paused: false,
       pausedRemainingMs: 0,
@@ -630,6 +612,40 @@ io.on("connection", (socket) => {
     });
   });
 
+  socket.on("room:settings", (payload, ack) => {
+    const id = roomIdOf(payload?.roomId);
+    const room = rooms.get(id);
+    const host = room?.players.find((player) => player.id === room.hostId);
+    const { difficulty, holeCount } = payload ?? {};
+    if (room?.status !== "waiting" || host?.socketId !== socket.id) {
+      return emitAck(ack, { ok: false, error: "대기방의 방장만 경기 설정을 변경할 수 있습니다." });
+    }
+    if (!validDifficulty(difficulty) || !validHoleCount(holeCount)) {
+      return emitAck(ack, { ok: false, error: "구멍 개수와 난이도를 확인해 주세요." });
+    }
+    if (room.difficulty !== difficulty || room.holeCount !== holeCount) {
+      room.difficulty = difficulty;
+      room.holeCount = holeCount;
+      room.players.forEach((player) => { player.ready = false; });
+      publish(id);
+    }
+    emitAck(ack, { ok: true, room: roomSummary(id, room) });
+  });
+
+  socket.on("room:ready", (payload, ack) => {
+    const id = roomIdOf(payload?.roomId);
+    const room = rooms.get(id);
+    const player = room?.players.find((candidate) => candidate.socketId === socket.id);
+    if (!player || room.status !== "waiting" || player.id === room.hostId || typeof payload?.ready !== "boolean") {
+      return emitAck(ack, { ok: false, error: "준비 상태를 변경할 수 없습니다." });
+    }
+    if (player.ready !== payload.ready) {
+      player.ready = payload.ready;
+      publish(id);
+    }
+    emitAck(ack, { ok: true });
+  });
+
   socket.on("room:start", (payload, ack) => {
     const id = roomIdOf(payload?.roomId);
     const room = rooms.get(id);
@@ -641,6 +657,8 @@ io.on("connection", (socket) => {
       room.players.some((player) => player.status !== "connected")
     )
       return emitError(socket, "게임을 시작할 수 없습니다.", ack);
+    if (room.players.some((player) => player.id !== room.hostId && !player.ready))
+      return emitError(socket, "참가자가 모두 준비하면 시작할 수 있습니다.", ack);
     startRound(id, room);
     emitAck(ack, { ok: true });
   });
@@ -650,12 +668,14 @@ io.on("connection", (socket) => {
     const room = rooms.get(id);
     const player = room?.players.find((candidate) => candidate.socketId === socket.id);
     const difficulty = payload?.difficulty;
-    if (typeof difficulty !== "string" || !Object.hasOwn(TURN_LIMITS, difficulty))
-      return emitAck(ack, { ok: false, error: "올바른 난이도를 선택해 주세요." });
+    const holeCount = payload?.holeCount ?? room?.holeCount;
+    if (!validDifficulty(difficulty) || !validHoleCount(holeCount))
+      return emitAck(ack, { ok: false, error: "구멍 개수와 난이도를 확인해 주세요." });
     if (!room || !player || player.id !== room.hostId || payload?.gameId !== room.gameId || !canRematch(room))
       return emitAck(ack, { ok: false, error: "모든 참가자가 연결되어 있고 두 명 이상일 때 방장이 재대결할 수 있습니다." });
     room.players = room.players.filter((candidate) => candidate.status === "connected");
     room.difficulty = difficulty;
+    room.holeCount = holeCount;
     startRound(id, room);
     emitAck(ack, { ok: true });
   });
@@ -706,6 +726,8 @@ io.on("connection", (socket) => {
     room.moving = true;
     const startX = current.x;
     const startY = current.y;
+    const holes = room.state.holes;
+    const contact = firstShotContact(current, { x, y }, room.state.marbles, holes[current.hole]);
     current.x = x;
     current.y = y;
     current.inHole = false;
@@ -713,56 +735,24 @@ io.on("connection", (socket) => {
     const shotDx = x - startX;
     const shotDy = y - startY;
     const shotDistance = Math.hypot(shotDx, shotDy) || 1;
-    let firstMarbleHit;
-    for (const other of room.state.marbles) {
-      if (other.id === current.id || !other.alive) continue;
-      const contact = firstContactOnSegment(
-        startX,
-        startY,
-        x,
-        y,
-        other.x,
-        other.y,
-        MARBLE_RADIUS * 2,
-      );
-      if (!contact) continue;
-      if (!firstMarbleHit || contact.t < firstMarbleHit.t) {
-        firstMarbleHit = { other, ...contact };
-      }
-    }
-    let firstHoleHit;
-    if (!current.lion) {
-      const hole = HOLES[current.hole];
-      if (hole) {
-        const contact = firstContactOnSegment(
-          startX,
-          startY,
-          x,
-          y,
-          hole.x,
-          hole.y,
-          HOLE_RADIUS + MARBLE_RADIUS,
-        );
-        if (contact) firstHoleHit = { hole, ...contact };
-      }
-    }
-    const marbleBeforeHole =
-      firstMarbleHit && (!firstHoleHit || firstMarbleHit.t <= firstHoleHit.t);
-    if (marbleBeforeHole) {
-      current.x = firstMarbleHit.x;
-      current.y = firstMarbleHit.y;
-      const other = firstMarbleHit.other;
+    if (contact?.kind === "marble") {
+      current.x = contact.x;
+      current.y = contact.y;
+      const other = contact.target;
       if (current.lion) {
         other.alive = false;
         current.score += 2;
         io.to(id).emit("game:lion-hit", { gameId: room.gameId, x: other.x, y: other.y });
+        io.to(id).emit("game:impact", { gameId: room.gameId, kind: "lion-hit", x: other.x, y: other.y, score: 2 });
       } else if (other.lion) {
         current.alive = false;
+        io.to(id).emit("game:impact", { gameId: room.gameId, kind: "collision", x: other.x, y: other.y, score: 0 });
       } else {
         current.score += 1;
+        io.to(id).emit("game:impact", { gameId: room.gameId, kind: "collision", x: other.x, y: other.y, score: 1 });
         other.inHole = false;
-        const hitX = other.x - firstMarbleHit.x;
-        const hitY = other.y - firstMarbleHit.y;
+        const hitX = other.x - contact.x;
+        const hitY = other.y - contact.y;
         const hitDistance = Math.hypot(hitX, hitY);
         const directionX = hitDistance > 0 ? hitX / hitDistance : shotDx / shotDistance;
         const directionY = hitDistance > 0 ? hitY / hitDistance : shotDy / shotDistance;
@@ -778,13 +768,16 @@ io.on("connection", (socket) => {
           HEIGHT - MIN_COORDINATE,
         );
       }
-    } else if (firstHoleHit && current.alive) {
+    } else if (contact?.kind === "hole" && current.alive) {
       current.score += 2;
-      current.x = firstHoleHit.hole.x;
-      current.y = firstHoleHit.hole.y;
+      current.x = contact.target.x;
+      current.y = contact.target.y;
       current.hole += 1;
-      current.inHole = current.hole < HOLES.length;
-      current.lion = current.hole >= HOLES.length;
+      current.inHole = current.hole < holes.length;
+      current.lion = current.hole >= holes.length;
+      io.to(id).emit("game:impact", {
+        gameId: room.gameId, kind: current.lion ? "transform" : "hole", x: current.x, y: current.y, score: 2,
+      });
     }
     room.version += 1;
     room.moving = false;

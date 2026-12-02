@@ -28,13 +28,19 @@ export type GameState = "wait_move" | "moving" | "paused" | "finished";
 export type RenderArgs = {
   turn: number;
   marbles: Marble[];
-  holes: Hole[];
+  holes: readonly Hole[];
   state: GameState;
   remainingSeconds: number;
   winner?: Marble;
 };
 
 export type MoveResult = { playerId: number; x: number; y: number; force: number };
+export type ShotImpact = {
+  kind: "collision" | "hole" | "transform" | "lion-hit";
+  x: number;
+  y: number;
+  score: number;
+};
 export type RenderFunction = (args: RenderArgs) => void;
 
 export const HOLES: Hole[] = [
@@ -54,7 +60,6 @@ const PUSH_DURATION_MS = 850;
 export class System {
   private turn = 0;
   private readonly marbles: Marble[];
-  private readonly holes = HOLES;
   private state: GameState = "wait_move";
   private remainingSeconds: number;
   private turnStartedAt = Date.now();
@@ -66,14 +71,16 @@ export class System {
   private lastRenderedSeconds: number;
   private serverAnimationToken = 0;
   private serverAnimatingTurn = false;
+  private serverMarbles?: readonly Marble[];
 
   constructor(
     playerIds: number[],
     private readonly renderFunction: RenderFunction,
     names: string[] = [],
     private readonly serverControlled = false,
-    private readonly onLionHit?: (x: number, y: number) => void,
+    private readonly onImpact?: (impact: ShotImpact) => void,
     private readonly turnSeconds: number = TURN_SECONDS.normal,
+    private readonly holes: readonly Hole[] = HOLES,
   ) {
     this.remainingSeconds = this.lastRenderedSeconds = turnSeconds;
     this.marbles = playerIds.map((id, i) => ({
@@ -157,6 +164,10 @@ export class System {
     };
   }
 
+  getShotMarbles(): readonly Marble[] {
+    return this.serverMarbles ?? this.marbles;
+  }
+
   render() {
     if (this.destroyed) return;
     this.renderFunction(this.getSnapshot());
@@ -187,12 +198,14 @@ export class System {
     turnId: number;
     turnPlayerId: number;
     deadline: number;
+    remainingMs?: number;
     pausedRemainingMs?: number;
     state: GameState;
     marbles: Marble[];
     winnerId?: number;
   }) {
     if (this.destroyed) return;
+    this.serverMarbles = state.marbles;
     const previousPositions = new Map(
       this.marbles.map((marble) => [marble.id, { x: marble.x, y: marble.y }]),
     );
@@ -221,7 +234,7 @@ export class System {
     const remainingMs =
       state.state === "paused"
         ? (state.pausedRemainingMs ?? 0)
-        : Math.max(0, state.deadline - Date.now());
+        : Math.max(0, state.remainingMs ?? state.deadline - Date.now());
     this.turnStartedAt = Date.now() - (this.turnSeconds * 1000 - remainingMs);
     this.remainingSeconds = Math.ceil(remainingMs / 1000);
     this.lastRenderedSeconds = this.remainingSeconds;
@@ -305,13 +318,18 @@ export class System {
       if (marble.lion) {
         other.alive = false;
         marble.score += 2;
-        this.onLionHit?.(other.x, other.y);
       } else if (other.lion) {
         marble.alive = false;
       } else {
         marble.score += 1;
         other.inHole = false;
       }
+      this.onImpact?.({
+        kind: marble.lion ? "lion-hit" : "collision",
+        x: other.x,
+        y: other.y,
+        score: marble.lion ? 2 : other.lion ? 0 : 1,
+      });
       this.checkWinner();
       if (other.alive) {
         this.animatePush(other, targetX, targetY, () => this.finishMove());
@@ -337,6 +355,7 @@ export class System {
       ) {
         marble.score += 2;
         this.nextHole(marble);
+        this.onImpact?.({ kind: marble.lion ? "transform" : "hole", x: marble.x, y: marble.y, score: 2 });
         this.finishMove();
         return true;
       }
