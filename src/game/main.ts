@@ -10,10 +10,10 @@ const config: Types.Core.GameConfig = {
   width: GAME_WIDTH,
   height: GAME_HEIGHT,
   parent: "game-container",
-  backgroundColor: "#dce6cd",
+  backgroundColor: "#f1e6d5",
   scale: {
     mode: Scale.FIT,
-    autoCenter: Scale.CENTER_BOTH,
+    autoCenter: Scale.CENTER_HORIZONTALLY,
     width: GAME_WIDTH,
     height: GAME_HEIGHT,
   },

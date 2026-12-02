@@ -91,8 +91,7 @@ export function showProfile(root: HTMLElement, onBack: () => void, onLogout: () 
 export function showLeaderboard(root: HTMLElement, onBack: () => void) {
   root.innerHTML = `
     <main class="lobby">
-      <div class="flow">
-        <button id="ranking-back" class="back-button">← 메인으로</button>
+      <div class="flow ranking-page">
         <h1>순위표</h1>
         <section class="panel" aria-label="게임 순위">
           <div class="ranking-tabs" aria-label="순위 분류">
@@ -100,11 +99,16 @@ export function showLeaderboard(root: HTMLElement, onBack: () => void) {
             <button id="ranking-multi" type="button" aria-pressed="false">멀티 승리 횟수</button>
           </div>
           <p class="status" role="status" id="ranking-status"></p>
+          <ol class="ranking-podium" aria-label="상위 3명" hidden></ol>
           <table class="ranking-table" hidden>
             <thead><tr><th scope="col">순위</th><th scope="col">플레이어</th><th scope="col" id="ranking-metric"></th></tr></thead>
             <tbody></tbody>
           </table>
         </section>
+        <nav class="shell-nav" aria-label="주 메뉴">
+          <button id="ranking-back" type="button">로비</button>
+          <span aria-current="page">순위표</span>
+        </nav>
       </div>
     </main>`;
   const back = root.querySelector<HTMLButtonElement>("#ranking-back")!;
@@ -113,6 +117,7 @@ export function showLeaderboard(root: HTMLElement, onBack: () => void) {
   const status = root.querySelector<HTMLElement>("#ranking-status")!;
   const metric = root.querySelector<HTMLElement>("#ranking-metric")!;
   const table = root.querySelector<HTMLTableElement>(".ranking-table")!;
+  const podium = root.querySelector<HTMLOListElement>(".ranking-podium")!;
   let request = 0;
   async function load(mode: Mode) {
     const currentRequest = ++request;
@@ -120,17 +125,34 @@ export function showLeaderboard(root: HTMLElement, onBack: () => void) {
     multi.setAttribute("aria-pressed", String(mode === "multi"));
     status.textContent = "순위를 불러오는 중입니다…";
     table.hidden = true;
+    podium.hidden = true;
     try {
       const { entries } = await api<{ entries: Entry[] }>(`/api/leaderboard?mode=${mode}`);
       if (!back.isConnected || currentRequest !== request) return;
       metric.textContent = mode === "practice" ? "최고 점수" : "승리 횟수";
-      const rows = entries.map(({ rank, nickname, value }) => {
+      const [leaders, others] = [entries.slice(0, 3), entries.slice(3, 10)];
+      const unit = mode === "practice" ? "점" : "승";
+      podium.replaceChildren(...leaders.map(({ rank, nickname, value }) => {
+        const item = document.createElement("li");
+        item.className = `podium-place podium-place-${rank}`;
+        const place = document.createElement("span");
+        place.className = "rank-number";
+        place.textContent = `${rank}위`;
+        const name = document.createElement("strong");
+        name.textContent = nickname;
+        const score = document.createElement("span");
+        score.textContent = `${value.toLocaleString("ko-KR")}${unit}`;
+        item.append(place, name, score);
+        return item;
+      }));
+      podium.hidden = !leaders.length;
+      const rows = others.map(({ rank, nickname, value }) => {
         const row = document.createElement("tr");
-        for (const text of [String(rank), nickname, String(value)]) row.insertCell().textContent = text;
+        for (const text of [String(rank), nickname, `${value.toLocaleString("ko-KR")}${unit}`]) row.insertCell().textContent = text;
         return row;
       });
       table.tBodies[0].replaceChildren(...rows);
-      status.textContent = rows.length ? "" : "아직 등록된 기록이 없습니다.";
+      status.textContent = entries.length ? "" : "아직 등록된 기록이 없습니다.";
       table.hidden = !rows.length;
     } catch (error) {
       if (back.isConnected && currentRequest === request) {

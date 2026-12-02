@@ -2,7 +2,7 @@ import { io, Socket } from "socket.io-client";
 import StartGame from "./game/main";
 import type { Game as PhaserGame } from "phaser";
 import { TURN_SECONDS, type Difficulty } from "./constants";
-import type { Hole, Marble } from "./system";
+import type { Hole, Marble, RenderArgs } from "./system";
 import { DEFAULT_HOLES, MAX_HOLES, MIN_HOLES, randomHoles } from "../server/round-layout.mjs";
 import { openLoginPage, readAccountSession, showLeaderboard, showProfile } from "./account-ui";
 
@@ -23,6 +23,8 @@ export type GameSettings = {
   holes?: readonly Hole[];
   hostId?: number;
   rematchReady?: boolean;
+  onHudUpdate?: (state: RenderArgs) => void;
+  onHudNotice?: (message: string) => void;
   onFinished?: (marbles: Marble[], winner?: Marble) => void;
   onReady?: () => void;
   onExit?: () => void;
@@ -118,30 +120,33 @@ async function showLobby(notice = "") {
   root.innerHTML = `
     <main class="lobby">
       <div class="home">
-        <header class="hero">
-          <img src="./assets/logo.png" class="logo" alt="">
+        <header class="home-account" aria-label="내 계정">
+          <div id="account-actions"><img src="./assets/stitch-lion.png" alt="" class="account-avatar"><strong id="account-nickname"></strong></div>
+          <button id="my-page" class="secondary-button" type="button">마이페이지</button>
+        </header>
+        <section class="hero home-hero" aria-label="사자구슬게임 소개">
+          <div class="hero-art" aria-hidden="true"></div>
+          <div class="hero-copy">
           <h1>사자구슬게임</h1>
           <p class="subtitle">제한 시간 안에 조준하고 상대 구슬을 밀어내세요.</p>
-        </header>
-        <section class="mode-grid" aria-label="게임 모드">
-          <button id="practice" class="mode-card">
-            <strong>연습 모드</strong>
-            <span>구슬 4개로 조준과 힘 조절을 익혀보세요.</span>
-            <span class="mode-action">연습 시작 <span aria-hidden="true">→</span></span>
-          </button>
-          <button id="multi" class="mode-card mode-card-primary">
-            <strong>멀티플레이</strong>
-            <span>대기실에서 방을 만들거나 참가해 2~4인 대전을 즐기세요.</span>
-            <span class="mode-action">멀티플레이 입장 <span aria-hidden="true">→</span></span>
-          </button>
-        </section>
-        <footer class="home-actions">
-          <div id="account-actions">
-            <span id="account-nickname"></span>
-            <button id="my-page" class="secondary-button" type="button">마이페이지</button>
           </div>
-          <button id="leaderboard" class="secondary-button">순위표</button>
-        </footer>
+        </section>
+        <section class="mode-grid" aria-label="게임 모드">
+          <article class="panel mode-card">
+            <h2>연습 모드</h2>
+            <p>구슬 4개로 조준과 힘 조절을 익혀보세요.</p>
+            <button id="practice" type="button">연습 시작</button>
+          </article>
+          <article class="panel mode-card">
+            <h2>멀티플레이</h2>
+            <p>대기실에서 방을 만들거나 참가해 2~4인 대전을 즐기세요.</p>
+            <button id="multi" class="teal-button" type="button">멀티플레이 입장</button>
+          </article>
+        </section>
+        <nav class="shell-nav" aria-label="주 메뉴">
+          <span aria-current="page">로비</span>
+          <button id="leaderboard" type="button">순위표</button>
+        </nav>
         <p id="home-status" class="status" role="status"></p>
       </div>
     </main>`;
@@ -655,14 +660,27 @@ function renderWaitingRoom(
   root.querySelector("#waiting-rules")!.textContent = roomSettings(room);
   const players = (room.players ?? []).map((player) => {
     const row = document.createElement("li");
-    row.textContent = player.name;
+    const avatar = document.createElement("span");
+    avatar.className = "player-avatar";
+    avatar.setAttribute("aria-hidden", "true");
+    avatar.textContent = Array.from(player.name)[0] ?? "?";
+    const name = document.createElement("strong");
+    name.textContent = player.name;
     const badge = document.createElement("span");
     badge.textContent = !player.connected ? "연결 끊김"
       : player.isHost ? "방장"
         : player.ready ? "준비 완료" : "준비 중";
-    row.append(badge);
+    row.append(avatar, name, badge);
     return row;
   });
+  if (room.status === "waiting") {
+    for (let i = players.length; i < room.maxPlayers; i += 1) {
+      const row = document.createElement("li");
+      row.className = "player-slot-empty";
+      row.textContent = "빈 자리";
+      players.push(row);
+    }
+  }
   root.querySelector("#waiting-players")!.replaceChildren(...players);
   const button = root.querySelector<HTMLButtonElement>("#lobby-start-button")!;
   const readyButton = root.querySelector<HTMLButtonElement>("#room-ready")!;
@@ -925,7 +943,43 @@ function start(settings: GameSettings, showGuide = true) {
       leaveRound(onExit);
     }
   };
-  root.append(menu);
+  const arena = document.createElement("div");
+  arena.className = "arena-shell";
+  arena.innerHTML = `<header class="arena-header">
+      <div class="arena-title"><h1>사자구슬게임</h1></div>
+      <dl class="arena-scoreboard" aria-label="경기 현황">
+        <div><dt>현재 점수</dt><dd id="arena-score">—</dd></div>
+        <div><dt>남은 시간</dt><dd id="arena-time">—</dd></div>
+        <div><dt>최고 점수</dt><dd id="arena-leader">—</dd><dd id="arena-leader-score"></dd></div>
+      </dl>
+    </header>
+    <section class="arena-frame" aria-label="구슬 경기판">
+      <p class="arena-turn" id="arena-turn"></p>
+      <div id="arena-board"></div>
+    </section>`;
+  arena.querySelector(".arena-title")!.append(menu);
+  root.append(arena);
+  const frame = arena.querySelector<HTMLElement>(".arena-frame")!;
+  const score = arena.querySelector<HTMLElement>("#arena-score")!;
+  const time = arena.querySelector<HTMLElement>("#arena-time")!;
+  const leaderName = arena.querySelector<HTMLElement>("#arena-leader")!;
+  const leaderScore = arena.querySelector<HTMLElement>("#arena-leader-score")!;
+  const turnStatus = arena.querySelector<HTMLElement>("#arena-turn")!;
+  const onHudUpdate = ({ turn, marbles, holes, state, remainingSeconds }: RenderArgs) => {
+    const current = marbles.find((marble) => marble.id === turn);
+    const mine = settings.mode === "multi" ? marbles.find((marble) => marble.id === settings.playerId) : current;
+    const leader = marbles.reduce<Marble | undefined>((best, marble) =>
+      !marble.eliminated && (!best || marble.score > best.score) ? marble : best, undefined);
+    score.textContent = mine ? `${mine.score.toLocaleString("ko-KR")}점` : "—";
+    time.textContent = state === "paused" ? "일시정지" : state === "finished" ? "—" : `${remainingSeconds}초`;
+    time.classList.toggle("time-low", state === "wait_move" && remainingSeconds <= 3);
+    leaderName.textContent = leader?.name ?? "—";
+    leaderScore.textContent = leader ? `${leader.score.toLocaleString("ko-KR")}점` : "";
+    const progress = current?.lion ? "사자구슬" : current ? `사자 변신까지 ${Math.max(0, holes.length - current.hole)}개` : "";
+    turnStatus.textContent = state === "finished" ? "경기 종료"
+      : state === "paused" ? "재접속을 기다리는 중"
+      : current ? `${settings.mode === "multi" && current.id === settings.playerId ? "내 차례" : `${current.name}님의 차례`} · ${progress}` : "";
+  };
   const onFinished = (marbles: Marble[], winner?: Marble) => {
     if (!active) return;
     removeGuide();
@@ -933,8 +987,15 @@ function start(settings: GameSettings, showGuide = true) {
     const form = document.createElement("form");
     form.className = "result-actions";
     form.innerHTML = `
-      <h2 id="result-title" tabindex="-1"></h2>
-      <p id="result-reason" class="room-hint"></p>
+      <header class="result-hero">
+        <img src="./assets/stitch-lion.png" class="result-avatar" alt="">
+        <h2 id="result-title" tabindex="-1"></h2>
+        <p id="result-reason" class="room-hint"></p>
+      </header>
+      <section class="round-ranking" aria-labelledby="result-rankings-title">
+        <h3 id="result-rankings-title">최종 순위</h3>
+        <ol id="result-rankings" class="player-list"></ol>
+      </section>
       <div class="result-controls">
         <button id="rematch" type="submit">재대결</button>
         <details class="settings-disclosure">
@@ -948,10 +1009,6 @@ function start(settings: GameSettings, showGuide = true) {
         </details>
       </div>
       <p id="rematch-status" class="status" role="status"></p>
-      <details class="settings-disclosure">
-        <summary>최종 순위</summary>
-        <ol id="result-rankings" class="player-list"></ol>
-      </details>
       <button id="result-leave" class="secondary-button" type="button">경기 나가기</button>`;
     form.setAttribute("aria-labelledby", "result-title");
     const resultTitle = form.querySelector<HTMLElement>("#result-title")!;
@@ -1022,8 +1079,10 @@ function start(settings: GameSettings, showGuide = true) {
     resultTitle.focus();
   };
   game?.destroy(true);
-  game = StartGame("game-container", {
+  game = StartGame("arena-board", {
     ...settings,
+    onHudUpdate,
+    onHudNotice: (message) => { turnStatus.textContent = message; },
     onFinished,
     onReady: () => {
       if (!active || !showGuide) return;
@@ -1032,7 +1091,7 @@ function start(settings: GameSettings, showGuide = true) {
       guide.setAttribute("role", "status");
       guide.innerHTML = `<strong>게임 방법</strong>
         <span>내 차례에 구슬을 누르고, 보낼 방향의 반대로 당겼다가 놓으세요.</span>`;
-      root.append(guide);
+      frame.append(guide);
       guideTimer = window.setTimeout(removeGuide, 4000);
     },
     onExit: () => leaveRound(onExit),

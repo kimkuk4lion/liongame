@@ -10,9 +10,6 @@ const MIN_PULL_DISTANCE = 6;
 const MIN_SHOT_DISTANCE = 8;
 
 type TurnHud = {
-  description: Phaser.GameObjects.Text;
-  details: Phaser.GameObjects.Text;
-  timer: Phaser.GameObjects.Text;
   activeRing: Phaser.GameObjects.Graphics;
   goalRing: Phaser.GameObjects.Arc;
   goalNumber: Phaser.GameObjects.Text;
@@ -58,28 +55,10 @@ export class Game extends Scene {
     const marbleImages: Phaser.GameObjects.Image[] = [];
     const labels: Phaser.GameObjects.Text[] = [];
     const lionBadges: Phaser.GameObjects.Graphics[] = [];
-    this.add.rectangle(300, 44, 580, 72, 0x192c25).setDepth(9);
-    const description = this.add.text(22, 16, "", {
-      color: "#f7f1df",
-      fontSize: 24,
-      fontStyle: "bold",
-      maxLines: 1,
-      wordWrap: { width: 320, useAdvancedWrap: true },
-    }).setDepth(10);
-    const details = this.add.text(22, 48, "", {
-      color: "#f1cc83",
-      fontSize: 22,
-      fontStyle: "bold",
-    }).setDepth(10);
-    const timer = this.add.text(478, 15, "", {
-      color: "#f7f1df",
-      fontSize: 32,
-      fontStyle: "bold",
-    }).setOrigin(1, 0).setDepth(10);
     const activeRing = this.add.graphics().setDepth(2);
-    activeRing.lineStyle(3, 0x315747).strokeCircle(0, 0, 17);
+    activeRing.lineStyle(3, 0x116a5f).strokeCircle(0, 0, 17);
     activeRing.lineStyle(2, 0xdb9d33).strokeCircle(0, 0, 22);
-    const goalRing = this.add.circle(0, 0, 25).setStrokeStyle(4, 0xdb9d33).setDepth(2);
+    const goalRing = this.add.circle(0, 0, 25, 0xa3f1e2, 0.35).setStrokeStyle(4, 0x116a5f).setDepth(2);
     const goalNumber = this.add.text(0, 0, "", {
       color: "#ffe2a9",
       fontSize: 23,
@@ -87,12 +66,12 @@ export class Game extends Scene {
       stroke: "#192c25",
       strokeThickness: 3,
     }).setOrigin(0.5).setDepth(3);
-    const hud = { description, details, timer, activeRing, goalRing, goalNumber };
+    const hud = { activeRing, goalRing, goalNumber };
     const powerText = this.add
       .text(GAME_WIDTH / 2, GAME_HEIGHT - 8, "", {
-        color: "#f7f1df",
+        color: "#fffaf5",
         fontSize: 22,
-        backgroundColor: "#192c25",
+        backgroundColor: "#574239",
         padding: { x: 10, y: 7 },
         align: "center",
         wordWrap: { width: 470, useAdvancedWrap: true },
@@ -101,12 +80,12 @@ export class Game extends Scene {
       .setDepth(10)
       .setVisible(false);
     const aimLine = this.add
-      .line(0, 0, 0, 0, 0, 0x1d70ff, 0.8)
+      .line(0, 0, 0, 0, 0, 0x116a5f, 0.85)
       .setDepth(4)
       .setLineWidth(6, 1)
       .setVisible(false);
     const pullLine = this.add
-      .line(0, 0, 0, 0, 0, 0xff9f1c, 0.8)
+      .line(0, 0, 0, 0, 0, 0x9c3f00, 0.85)
       .setDepth(4)
       .setLineWidth(4, 1)
       .setVisible(false);
@@ -155,7 +134,7 @@ export class Game extends Scene {
       this.cleanup.push(() => this.socket?.off("game:state", onState));
       const onError = (message: string) => {
         if (system.getSnapshot().state === "finished") return;
-        description.setText(message);
+        this.settings.onHudNotice?.(message);
       };
       this.socket.on("game:error", onError);
       this.cleanup.push(() => this.socket?.off("game:error", onError));
@@ -168,14 +147,14 @@ export class Game extends Scene {
       this.cleanup.push(() => this.socket?.off("game:turn", onTurn));
       const onDisconnected = (data: { playerId: number; graceMs: number }) => {
         const player = system.getSnapshot().marbles.find((marble) => marble.id === data.playerId);
-        description.setText(
+        this.settings.onHudNotice?.(
           `${player?.name ?? `플레이어 ${data.playerId + 1}`}의 연결이 끊겼습니다. 재접속을 기다리는 중입니다. (30초)`,
         );
         this.cancelAim(aimLine, pullLine, trajectory, powerText);
       };
       const onReconnected = (data: { playerId: number }) => {
         const player = system.getSnapshot().marbles.find((marble) => marble.id === data.playerId);
-        description.setText(
+        this.settings.onHudNotice?.(
           `${player?.name ?? `플레이어 ${data.playerId + 1}`}가 다시 접속했습니다. 게임을 재개합니다.`,
         );
       };
@@ -185,14 +164,14 @@ export class Game extends Scene {
           data.reason === "manual_leave"
             ? "게임에서 나가 탈락했습니다."
             : "복귀 시간이 만료되어 탈락했습니다.";
-        description.setText(`${player?.name ?? `플레이어 ${data.playerId + 1}`}가 ${reasonText}`);
+        this.settings.onHudNotice?.(`${player?.name ?? `플레이어 ${data.playerId + 1}`}가 ${reasonText}`);
       };
       const onPaused = () => {
         this.cancelAim(aimLine, pullLine, trajectory, powerText);
-        description.setText("연결이 끊긴 플레이어를 기다리는 중입니다. 게임이 일시정지되었습니다.");
+        this.settings.onHudNotice?.("연결이 끊긴 플레이어를 기다리는 중입니다. 게임이 일시정지되었습니다.");
       };
       const onResumed = () =>
-        description.setText("플레이어가 다시 접속했습니다. 게임을 재개합니다.");
+        this.settings.onHudNotice?.("플레이어가 다시 접속했습니다. 게임을 재개합니다.");
       this.socket.on("player:disconnected", onDisconnected);
       this.socket.on("player:reconnected", onReconnected);
       this.socket.on("player:eliminated", onEliminated);
@@ -208,7 +187,7 @@ export class Game extends Scene {
       const onAborted = (data: { message: string }) => {
         if (this.aborted) return;
         this.aborted = true;
-        description.setText(data.message);
+        this.settings.onHudNotice?.(data.message);
         this.cancelAim(aimLine, pullLine, trajectory, powerText);
         this.abortTimer = window.setTimeout(() => this.settings.onAbort?.(), 800);
       };
@@ -355,7 +334,7 @@ export class Game extends Scene {
     marbleImages: Phaser.GameObjects.Image[],
     labels: Phaser.GameObjects.Text[],
     lionBadges: Phaser.GameObjects.Graphics[],
-    { description, details, timer, activeRing, goalRing, goalNumber }: TurnHud,
+    { activeRing, goalRing, goalNumber }: TurnHud,
   ) {
     if (marbleImages.length === 0) {
       args.marbles.forEach(() => {
@@ -388,24 +367,7 @@ export class Game extends Scene {
     const current = args.marbles.find((marble) => marble.id === args.turn);
     const playing = args.state !== "finished" && Boolean(current?.alive);
     const goal = playing && current && !current.lion ? args.holes[current.hole] : undefined;
-    description.setText(
-      args.winner
-        ? `${args.winner.name}님이 우승했습니다!`
-        : args.state === "paused"
-          ? "재접속을 기다리는 중"
-          : playing && current
-            ? current.id === this.settings.playerId && this.settings.mode === "multi"
-              ? `내 차례 · ${current.name}` : `${current.name}님의 차례`
-            : "게임이 종료되었습니다.",
-    );
-    details.setText(
-      playing && current
-        ? `점수 ${current.score}점  ·  ${current.lion ? "사자구슬" : `사자 변신까지 ${Math.max(0, args.holes.length - current.hole)}개`}`
-        : "",
-    );
-    timer
-      .setText(args.state === "paused" ? "일시정지" : playing ? `${args.remainingSeconds}초` : "")
-      .setColor(playing && args.state !== "paused" && args.remainingSeconds <= 3 ? "#ffb49a" : "#f7f1df");
+    this.settings.onHudUpdate?.(args);
     activeRing.setVisible(playing);
     if (playing && current) activeRing.setPosition(current.x, current.y);
     goalRing.setVisible(Boolean(goal));
