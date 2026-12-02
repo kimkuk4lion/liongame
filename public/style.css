@@ -90,7 +90,25 @@ input, select { width: 100%; min-width: 0; background: #101e18; color: inherit; 
 .lobby-sections { display: grid; gap: 16px; }
 .room-create { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: end; }
 .waiting-settings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)) auto; align-items: end; gap: 8px; }
-.room-title-field, .room-create > button { grid-column: 1 / -1; }
+.room-title-field, .room-create > h2, .room-create > p, .dialog-actions { grid-column: 1 / -1; }
+.room-create > h2 { margin: 0; }
+.room-list-heading, .dialog-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.dialog-actions { justify-content: flex-end; }
+#create-room-dialog {
+  width: min(calc(100% - 32px), 560px);
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+  border: 0;
+  border-radius: 20px;
+  color: inherit;
+  background: var(--panel);
+}
+#create-room-dialog::backdrop, .result-overlay { background: #0b1411bd; }
+#create-room-status:empty, #waiting-next:empty { display: none; }
+.waiting-actions, .settings-disclosure { display: grid; gap: 8px; }
+.settings-disclosure summary { color: var(--muted); padding-block: 8px; cursor: pointer; }
+.settings-disclosure > form, .settings-disclosure > .room-field { margin-top: 8px; }
+.player-list, .room-list { min-width: 0; }
 .room-field { display: grid; min-width: 0; gap: 6px; }
 .room-list { display: grid; gap: 8px; list-style: none; padding: 0; margin: 0; }
 .room-list:empty { display: none; }
@@ -177,20 +195,43 @@ input, select { width: 100%; min-width: 0; background: #101e18; color: inherit; 
 .ranking-table td:first-child, .ranking-table th:first-child { width: 3.5rem; }
 #ranking-status:empty, #home-status:empty { display: none; }
 
-.result-actions {
+.game-menu {
   position: absolute;
   z-index: 1;
-  inset-inline: 0;
-  bottom: max(12px, env(safe-area-inset-bottom));
-  width: min(calc(100% - 24px), 380px);
-  margin-inline: auto;
-  padding: 12px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
+  top: 7px;
+  right: max(8px, calc((100% - 46.154dvh) / 2 + 8px));
+  text-align: right;
+}
+.game-menu summary, .game-menu button {
+  padding: 7px 10px;
+  border-radius: 8px;
   background: var(--panel);
 }
-.result-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
-.result-controls label { grid-column: 1 / -1; }
+.game-menu summary { cursor: pointer; font-size: .8rem; list-style: none; }
+.game-menu summary::-webkit-details-marker { display: none; }
+.game-menu button { display: block; margin-top: 6px; }
+.result-overlay {
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  overflow: auto;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+}
+.result-actions {
+  display: grid;
+  gap: 10px;
+  width: min(100%, 380px);
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--panel);
+}
+.result-actions h2 { margin: 0; overflow-wrap: anywhere; }
+.result-controls { display: grid; gap: 10px; }
+.result-controls .room-field { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; }
+.result-actions .player-list { margin-top: 6px; }
 .result-actions .status { margin: 8px 0 0; min-height: 0; }
 .result-actions .status:empty { display: none; }
 

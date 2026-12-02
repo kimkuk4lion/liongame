@@ -27,6 +27,7 @@ export class Game extends Scene {
   private requestSequence = 0;
   private latestVersion = 0;
   private aborted = false;
+  private resultShown = false;
   private abortTimer: number | undefined;
   private readonly cleanup: (() => void)[] = [];
 
@@ -70,9 +71,9 @@ export class Game extends Scene {
       fontSize: 22,
       fontStyle: "bold",
     }).setDepth(10);
-    const timer = this.add.text(423, 18, "", {
+    const timer = this.add.text(478, 15, "", {
       color: "#f7f1df",
-      fontSize: 26,
+      fontSize: 32,
       fontStyle: "bold",
     }).setOrigin(1, 0).setDepth(10);
     const activeRing = this.add.graphics().setDepth(2);
@@ -87,42 +88,18 @@ export class Game extends Scene {
       strokeThickness: 3,
     }).setOrigin(0.5).setDepth(3);
     const hud = { description, details, timer, activeRing, goalRing, goalNumber };
-    this.add.text(18, 88, "구멍 +2  ·  타격 +1  ·  사자로 탈락시키기 +2", {
-      color: "#31483b",
-      fontSize: 18,
-    }).setDepth(9);
     const powerText = this.add
-      .text(10, 84, "", {
-        color: "#f1cc83",
-        fontSize: 18,
-        fixedWidth: 580,
+      .text(GAME_WIDTH / 2, GAME_HEIGHT - 8, "", {
+        color: "#f7f1df",
+        fontSize: 22,
         backgroundColor: "#192c25",
-        padding: { x: 8, y: 5 },
+        padding: { x: 10, y: 7 },
+        align: "center",
+        wordWrap: { width: 470, useAdvancedWrap: true },
       })
+      .setOrigin(0.5, 1)
       .setDepth(10)
       .setVisible(false);
-    const backButton = this.add.container(516, 38).setDepth(20);
-    const backBackground = this.add
-      .rectangle(0, 0, 140, 46, 0xf1cc83, 1)
-      .setStrokeStyle(2, 0x78663f)
-      .setInteractive({ useHandCursor: true });
-    const backLabel = this.add
-      .text(0, 0, "메인으로", {
-        color: "#1c251d",
-        fontSize: 18,
-        fontStyle: "bold",
-      })
-      .setOrigin(0.5);
-    backButton.add([backBackground, backLabel]);
-    backBackground.on("pointerdown", (pointer: Phaser.Input.Pointer) => {
-      if (!pointer.wasTouch && pointer.button !== 0) return;
-      if (
-        this.settings.mode === "practice" ||
-        this.system?.getSnapshot().state === "finished" ||
-        window.confirm("게임을 나가면 현재 플레이어는 탈락 처리됩니다. 메인으로 이동할까요?")
-      )
-        this.settings.onExit?.();
-    });
     const aimLine = this.add
       .line(0, 0, 0, 0, 0, 0x1d70ff, 0.8)
       .setDepth(4)
@@ -254,7 +231,7 @@ export class Game extends Scene {
       const collisionLabel = contact?.kind === "marble" ? `\n예상 첫 충돌  ${contact.target.name}`
         : contact?.kind === "hole" ? `\n예상 첫 충돌  ${contact.target.id + 1}번 구멍` : "";
       powerText
-        .setText(`당긴 거리 ${Math.round(pulled)} px  ·  예상 이동 ${Math.round(distance)} px  ·  힘 ${Math.round(travel / 2)}%${collisionLabel}`)
+        .setText(`힘 ${Math.round(travel / 2)}%  ·  당김 ${Math.round(pulled)}px  ·  이동 ${Math.round(distance)}px${collisionLabel}`)
         .setVisible(true);
       const pathEnd = contact ?? end;
       aimLine.setTo(current.x, current.y, pathEnd.x, pathEnd.y).setVisible(travel >= MIN_SHOT_DISTANCE);
@@ -447,35 +424,10 @@ export class Game extends Scene {
       label.setAlpha(marble.alive ? (marble.id === args.turn ? 1 : 0.65) : 0);
     });
 
-    if (args.state === "finished" && !this.children.getByName("scoreboard")) {
-      this.showScoreboard(args.marbles, args.winner);
-      this.settings.onFinished?.();
+    if (args.state === "finished" && !this.resultShown) {
+      this.resultShown = true;
+      this.settings.onFinished?.(args.marbles, args.winner);
     }
-  }
-
-  private showScoreboard(marbles: Marble[], winner?: Marble) {
-    const ranked = marbles.filter((marble) => !marble.eliminated).sort((a, b) => b.score - a.score);
-    const board = [
-      ...ranked.map((marble, index) => `${index + 1}. ${marble.name}  ${marble.score}점`),
-      ...marbles.filter((marble) => marble.eliminated).map((marble) => `이탈 · ${marble.name}  ${marble.score}점`),
-    ].join("\n");
-    const reason = !winner ? "우승자 없음"
-      : ranked.length === 1 && marbles.length > 1 ? `${winner.name}님 우승 · 상대 이탈`
-        : ranked.filter((marble) => marble.score === winner.score).length > 1
-          ? `${winner.name}님 우승 · 동점 시 참가 순서 우선`
-          : `${winner.name}님 우승 · 최고 점수 ${winner.score}점`;
-    this.add
-      .text(300, 650, `최종 순위\n${reason}\n\n${board}`, {
-        color: "#f7f1df",
-        fontSize: 28,
-        align: "center",
-        backgroundColor: "#192c25",
-        padding: { x: 24, y: 20 },
-        wordWrap: { width: 500, useAdvancedWrap: true },
-      })
-      .setName("scoreboard")
-      .setOrigin(0.5)
-      .setDepth(20);
   }
 }
 

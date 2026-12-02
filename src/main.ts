@@ -2,7 +2,7 @@ import { io, Socket } from "socket.io-client";
 import StartGame from "./game/main";
 import type { Game as PhaserGame } from "phaser";
 import { TURN_SECONDS, type Difficulty } from "./constants";
-import type { Hole } from "./system";
+import type { Hole, Marble } from "./system";
 import { DEFAULT_HOLES, MAX_HOLES, MIN_HOLES, randomHoles } from "../server/round-layout.mjs";
 import { openLoginPage, readAccountSession, showLeaderboard, showProfile } from "./account-ui";
 
@@ -23,7 +23,7 @@ export type GameSettings = {
   holes?: readonly Hole[];
   hostId?: number;
   rematchReady?: boolean;
-  onFinished?: () => void;
+  onFinished?: (marbles: Marble[], winner?: Marble) => void;
   onReady?: () => void;
   onExit?: () => void;
   onAbort?: () => void;
@@ -244,7 +244,22 @@ function showMultiplayer(root: HTMLElement) {
         <button id="main-cancel" class="back-button" type="button">← 메인으로</button>
         <h1>멀티플레이 대기실</h1>
         <div id="room-setup" class="lobby-sections">
+          <section class="panel" aria-labelledby="room-list-title">
+            <div class="room-list-heading">
+              <h2 id="room-list-title">방 목록</h2>
+              <button id="open-create-room" type="button">방 만들기</button>
+            </div>
+            <p id="room-list-empty" class="room-hint" role="status">방 목록을 불러오는 중입니다…</p>
+            <ul id="room-list" class="room-list"></ul>
+            <nav id="room-pagination" class="room-pagination" aria-label="방 목록 페이지" hidden>
+              <button id="previous-room-page" class="secondary-button" type="button">이전</button>
+              <span id="room-page-status" role="status"></span>
+              <button id="next-room-page" class="secondary-button" type="button">다음</button>
+            </nav>
+          </section>
+          <dialog id="create-room-dialog" aria-labelledby="create-room-title">
           <form id="create-room" class="panel room-create">
+            <h2 id="create-room-title">방 만들기</h2>
             <div class="room-field room-title-field">
               <label for="room-title">방 제목</label>
               <input id="room-title" name="title" maxlength="40" required>
@@ -261,18 +276,13 @@ function showMultiplayer(root: HTMLElement) {
               <label for="room-difficulty">난이도</label>
               <select id="room-difficulty" name="difficulty">${difficultyOptions}</select>
             </div>
-            <button id="create" type="submit" disabled>방 만들기</button>
+            <p id="create-room-status" class="room-hint" role="status"></p>
+            <div class="dialog-actions">
+              <button id="cancel-create-room" class="secondary-button" type="button">취소</button>
+              <button id="create" type="submit" disabled>방 만들기</button>
+            </div>
           </form>
-          <section class="panel" aria-labelledby="room-list-title">
-            <h2 id="room-list-title">방 목록</h2>
-            <p id="room-list-empty" class="room-hint" role="status">방 목록을 불러오는 중입니다…</p>
-            <ul id="room-list" class="room-list"></ul>
-            <nav id="room-pagination" class="room-pagination" aria-label="방 목록 페이지" hidden>
-              <button id="previous-room-page" class="secondary-button" type="button">이전</button>
-              <span id="room-page-status" role="status"></span>
-              <button id="next-room-page" class="secondary-button" type="button">다음</button>
-            </nav>
-          </section>
+          </dialog>
         </div>
         ${waitingPanel(true)}
         <p id="lobby-status" class="status" role="status">서버에 연결 중입니다…</p>
@@ -295,6 +305,13 @@ function showMultiplayer(root: HTMLElement) {
   let latestWaitingRoomUpdate: WaitingRoomUpdate | undefined;
   const publicRooms = new Map<string, LobbyRoom>();
   const createButton = root.querySelector<HTMLButtonElement>("#create")!;
+  const createDialog = root.querySelector<HTMLDialogElement>("#create-room-dialog")!;
+  const createStatus = root.querySelector<HTMLElement>("#create-room-status")!;
+  root.querySelector<HTMLButtonElement>("#open-create-room")!.onclick = () => {
+    createStatus.textContent = "";
+    createDialog.showModal();
+  };
+  root.querySelector<HTMLButtonElement>("#cancel-create-room")!.onclick = () => createDialog.close();
   const roomList = root.querySelector<HTMLUListElement>("#room-list")!;
   const roomListEmpty = root.querySelector<HTMLElement>("#room-list-empty")!;
   const pagination = root.querySelector<HTMLElement>("#room-pagination")!;
@@ -465,7 +482,7 @@ function showMultiplayer(root: HTMLElement) {
         .forEach((button) => { button.disabled = true; });
       publicRooms.clear();
       renderRoomList();
-      status.textContent = "서버 연결이 끊겼습니다. 다시 연결하는 중입니다…";
+      (createDialog.open ? createStatus : status).textContent = "서버 연결이 끊겼습니다. 다시 연결하는 중입니다…";
     }
   });
   const onReconnectAttempt = () => {
@@ -494,6 +511,7 @@ function showMultiplayer(root: HTMLElement) {
     if (generation !== screenGeneration || screen !== "waiting" || leavingToMain) return;
     latestWaitingRoomUpdate = room;
     currentRoomId = room.roomId;
+    if (createDialog.open) createDialog.close();
     renderWaitingRoom(root, currentSocket, room, status);
   };
   const onStart = (data: GameStartPayload) => {
@@ -527,7 +545,7 @@ function showMultiplayer(root: HTMLElement) {
   };
   const onError = (message: string) => {
     if (generation !== screenGeneration || leavingToMain) return;
-    status.textContent = message;
+    (createDialog.open ? createStatus : status).textContent = message;
     setActions(false);
   };
   currentSocket.on("room:created", onCreated);
@@ -551,10 +569,11 @@ function showMultiplayer(root: HTMLElement) {
     const form = new FormData(event.currentTarget as HTMLFormElement);
     const title = String(form.get("title") ?? "").trim();
     if (!title) {
-      status.textContent = "방 제목을 입력해 주세요.";
+      createStatus.textContent = "방 제목을 입력해 주세요.";
       return;
     }
     setActions(true);
+    createStatus.textContent = "방을 만드는 중입니다…";
     currentSocket.emit(
       "room:create",
       { title, maxPlayers: Number(form.get("count")), difficulty: form.get("difficulty"), holeCount: Number(form.get("holeCount")) },
@@ -596,6 +615,15 @@ function waitingPanel(hidden = false) {
         <span id="waiting-count"></span>
       </div>
       <p id="waiting-rules" class="room-hint"></p>
+      <ul id="waiting-players" class="player-list" aria-label="참가자"></ul>
+      <div class="waiting-actions">
+        <p id="waiting-next" class="room-hint" role="status"></p>
+        <button id="room-ready" type="button" hidden>준비하기</button>
+        <button id="lobby-start-button" type="button" hidden>게임 시작</button>
+      </div>
+      <p id="waiting-unsaved" class="room-hint" role="status" hidden>경기를 시작하기 전에 변경한 설정을 적용해 주세요.</p>
+      <details id="waiting-settings-panel" class="settings-disclosure" hidden>
+      <summary>경기 설정</summary>
       <form id="waiting-settings" class="waiting-settings" hidden>
         <div class="room-field">
           <label for="waiting-difficulty">난이도</label>
@@ -607,10 +635,7 @@ function waitingPanel(hidden = false) {
         </div>
         <button type="submit">설정 적용</button>
       </form>
-      <p id="waiting-unsaved" class="room-hint" role="status" hidden>경기를 시작하기 전에 변경한 설정을 적용해 주세요.</p>
-      <ul id="waiting-players" class="player-list" aria-label="참가자"></ul>
-      <button id="room-ready" type="button" hidden>준비하기</button>
-      <button id="lobby-start-button" type="button" hidden>게임 시작</button>
+      </details>
       <button id="waiting-leave" class="secondary-button" type="button">방 나가기</button>
     </section>`;
 }
@@ -645,15 +670,17 @@ function renderWaitingRoom(
   const isHost = me?.isHost;
   const isFull = room.count >= room.maxPlayers;
   const allReady = room.players?.every((player) => player.connected && player.ready);
+  const unready = room.players?.filter((player) => !player.isHost && (!player.connected || !player.ready)).length ?? 0;
   const waiting = room.status === "waiting";
   const settingsForm = root.querySelector<HTMLFormElement>("#waiting-settings")!;
+  const settingsPanel = root.querySelector<HTMLDetailsElement>("#waiting-settings-panel")!;
   const difficultyInput = settingsForm.querySelector<HTMLSelectElement>("#waiting-difficulty")!;
   const holeInput = settingsForm.querySelector<HTMLSelectElement>("#waiting-hole-count")!;
   const saveSettings = settingsForm.querySelector("button")!;
   const savedDifficulty = room.difficulty ?? "normal";
   const savedHoleCount = String(room.holeCount ?? DEFAULT_HOLES);
   const currentSettings = `${savedDifficulty}/${savedHoleCount}`;
-  settingsForm.hidden = !isHost || !waiting;
+  settingsPanel.hidden = settingsForm.hidden = !isHost || !waiting;
   if (settingsForm.dataset.current !== currentSettings) {
     settingsForm.dataset.current = currentSettings;
     difficultyInput.value = savedDifficulty;
@@ -687,7 +714,10 @@ function renderWaitingRoom(
     } finally {
       delete settingsForm.dataset.pending;
       if (settingsForm.isConnected) {
-        if (updated) renderWaitingRoom(root, socket, updated, status);
+        if (updated) {
+          settingsPanel.open = false;
+          renderWaitingRoom(root, socket, updated, status);
+        }
         else updateSettingsControls();
         if (message) status.textContent = message;
       }
@@ -695,7 +725,8 @@ function renderWaitingRoom(
   };
   readyButton.hidden = !me || Boolean(isHost) || !waiting;
   readyButton.disabled = !socket.connected || !me?.connected;
-  readyButton.textContent = me?.ready ? "준비 취소" : "준비하기";
+  readyButton.textContent = me?.ready ? "준비 완료 · 취소" : "준비하기";
+  readyButton.classList.toggle("secondary-button", Boolean(me?.ready));
   readyButton.onclick = async () => {
     if (readyButton.disabled || !me) return;
     readyButton.disabled = true;
@@ -709,11 +740,13 @@ function renderWaitingRoom(
     }
   };
   button.hidden = !isHost || !waiting;
+  button.textContent = !isFull ? `${room.maxPlayers - room.count}명 입장 대기 중`
+    : !allReady ? `${unready}명 준비 대기 중` : "게임 시작";
   updateSettingsControls();
-  status.textContent = !isFull
-    ? `${room.maxPlayers - room.count}명 더 입장하면 시작할 수 있습니다.`
-    : !allReady ? "참가자가 모두 준비하면 시작할 수 있습니다."
-      : isHost ? "모든 참가자가 준비했습니다." : "방장이 게임을 시작할 때까지 기다려 주세요.";
+  root.querySelector("#waiting-next")!.textContent = isHost ? ""
+    : !me?.ready ? "준비를 누르면 방장에게 준비 상태가 표시됩니다."
+      : allReady && isFull ? "방장이 곧 경기를 시작할 수 있습니다." : "다른 참가자를 기다리는 중입니다.";
+  status.textContent = "";
   button.onclick = () => {
     if (button.disabled) return;
     button.disabled = true;
@@ -884,25 +917,65 @@ function start(settings: GameSettings, showGuide = true) {
     game = undefined;
     callback();
   };
-  const onFinished = () => {
+  const menu = document.createElement("details");
+  menu.className = "game-menu";
+  menu.innerHTML = '<summary aria-label="경기 메뉴">메뉴</summary><button class="secondary-button" type="button">경기 나가기</button>';
+  menu.querySelector("button")!.onclick = () => {
+    if (settings.mode === "practice" || window.confirm("경기에서 나가면 탈락 처리됩니다. 나갈까요?")) {
+      leaveRound(onExit);
+    }
+  };
+  root.append(menu);
+  const onFinished = (marbles: Marble[], winner?: Marble) => {
     if (!active) return;
     removeGuide();
+    menu.hidden = true;
     const form = document.createElement("form");
     form.className = "result-actions";
     form.innerHTML = `
+      <h2 id="result-title" tabindex="-1"></h2>
+      <p id="result-reason" class="room-hint"></p>
       <div class="result-controls">
-        <label for="rematch-difficulty">다음 경기 난이도</label>
-        <select id="rematch-difficulty">${difficultyOptions}</select>
-        <label for="rematch-hole-count">구멍 개수</label>
-        <select id="rematch-hole-count">${holeOptions}</select>
-        <button type="submit">재대결</button>
+        <button id="rematch" type="submit">재대결</button>
+        <details class="settings-disclosure">
+          <summary>다음 경기 설정</summary>
+          <div class="room-field">
+            <label for="rematch-difficulty">난이도</label>
+            <select id="rematch-difficulty">${difficultyOptions}</select>
+            <label for="rematch-hole-count">구멍 개수</label>
+            <select id="rematch-hole-count">${holeOptions}</select>
+          </div>
+        </details>
       </div>
-      <p class="status" role="status"></p>`;
+      <p id="rematch-status" class="status" role="status"></p>
+      <details class="settings-disclosure">
+        <summary>최종 순위</summary>
+        <ol id="result-rankings" class="player-list"></ol>
+      </details>
+      <button id="result-leave" class="secondary-button" type="button">경기 나가기</button>`;
+    form.setAttribute("aria-labelledby", "result-title");
+    const resultTitle = form.querySelector<HTMLElement>("#result-title")!;
+    const ranked = marbles.filter((marble) => !marble.eliminated).sort((a, b) => b.score - a.score);
+    resultTitle.textContent = winner ? `${winner.name}님 우승` : "경기 종료";
+    form.querySelector("#result-reason")!.textContent = !winner ? "우승자 없음"
+      : ranked.length === 1 && marbles.length > 1 ? "상대 이탈로 승리"
+        : ranked.filter((marble) => marble.score === winner.score).length > 1
+          ? "동점 시 참가 순서 우선" : `최고 점수 ${winner.score}점으로 승리`;
+    const entries = [...ranked, ...marbles.filter((marble) => marble.eliminated)].map((marble, index) => {
+      const row = document.createElement("li");
+      row.textContent = marble.eliminated ? `이탈 · ${marble.name}` : `${index + 1}. ${marble.name}`;
+      const score = document.createElement("span");
+      score.textContent = `${marble.score}점`;
+      row.append(score);
+      return row;
+    });
+    form.querySelector("#result-rankings")!.replaceChildren(...entries);
+    form.querySelector<HTMLButtonElement>("#result-leave")!.onclick = () => leaveRound(onExit);
     const controls = form.querySelector<HTMLElement>(".result-controls")!;
     const difficulty = form.querySelector<HTMLSelectElement>("#rematch-difficulty")!;
     const holeCount = form.querySelector<HTMLSelectElement>("#rematch-hole-count")!;
-    const rematch = form.querySelector("button")!;
-    const status = form.querySelector("p")!;
+    const rematch = form.querySelector<HTMLButtonElement>("#rematch")!;
+    const status = form.querySelector<HTMLElement>("#rematch-status")!;
     difficulty.value = settings.difficulty ?? "normal";
     holeCount.value = String(settings.holes?.length ?? DEFAULT_HOLES);
     let pending = false;
@@ -942,7 +1015,11 @@ function start(settings: GameSettings, showGuide = true) {
       }
     });
     updateActions();
-    root.append(form);
+    const overlay = document.createElement("section");
+    overlay.className = "result-overlay";
+    overlay.append(form);
+    root.append(overlay);
+    resultTitle.focus();
   };
   game?.destroy(true);
   game = StartGame("game-container", {

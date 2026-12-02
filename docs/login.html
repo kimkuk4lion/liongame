@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link rel="icon" type="image/png" href="./favicon.png">
+    <link rel="stylesheet" href="./style.css">
+    <title>로그인 | 사자구슬게임</title>
+    <script type="module" crossorigin src="./assets/login-Cd_1zb0B.js"></script>
+    <link rel="modulepreload" crossorigin href="./assets/account-ui-DdCryK86.js">
+  </head>
+  <body>
+    <main class="lobby">
+      <div class="login-page">
+        <header class="hero">
+          <img src="./assets/logo.png" class="logo" alt="">
+          <h1>사자구슬게임</h1>
+          <p class="subtitle">카카오 계정으로 로그인하고 게임을 시작하세요.</p>
+        </header>
+        <section class="panel" aria-label="로그인">
+          <a id="kakao-login" class="account-login" href="/api/auth/kakao" hidden>카카오 로그인</a>
+          <p id="login-status" class="status" role="status">로그인 상태를 확인 중입니다…</p>
+          <button id="login-retry" class="secondary-button" type="button" hidden>다시 확인</button>
+        </section>
+      </div>
+    </main>
+  </body>
+</html>
