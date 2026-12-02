@@ -88,7 +88,8 @@ button.mode-card-primary { background: #284235; border-color: #aa925d; }
 label, .field-label { font-weight: 700; font-size: .9rem; }
 input, select { width: 100%; min-width: 0; background: #101e18; color: inherit; }
 .lobby-sections { display: grid; gap: 16px; }
-.room-create { grid-template-columns: minmax(0, 1fr) auto auto; align-items: end; }
+.room-create { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: end; }
+.room-title-field, .room-create > button { grid-column: 1 / -1; }
 .room-field { display: grid; min-width: 0; gap: 6px; }
 .room-list { display: grid; gap: 8px; list-style: none; padding: 0; margin: 0; }
 .room-list:empty { display: none; }

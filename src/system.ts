@@ -28,7 +28,7 @@ export type GameState = "wait_move" | "moving" | "paused" | "finished";
 export type RenderArgs = {
   turn: number;
   marbles: Marble[];
-  holes: Hole[];
+  holes: readonly Hole[];
   state: GameState;
   remainingSeconds: number;
   winner?: Marble;
@@ -60,7 +60,6 @@ const PUSH_DURATION_MS = 850;
 export class System {
   private turn = 0;
   private readonly marbles: Marble[];
-  private readonly holes = HOLES;
   private state: GameState = "wait_move";
   private remainingSeconds: number;
   private turnStartedAt = Date.now();
@@ -81,6 +80,7 @@ export class System {
     private readonly serverControlled = false,
     private readonly onImpact?: (impact: ShotImpact) => void,
     private readonly turnSeconds: number = TURN_SECONDS.normal,
+    private readonly holes: readonly Hole[] = HOLES,
   ) {
     this.remainingSeconds = this.lastRenderedSeconds = turnSeconds;
     this.marbles = playerIds.map((id, i) => ({

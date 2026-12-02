@@ -149,6 +149,7 @@ export class Game extends Scene {
       Boolean(this.settings.socket),
       (impact) => showImpact(this, impact),
       TURN_SECONDS[this.settings.difficulty ?? "normal"],
+      this.settings.holes,
     );
     this.system = system;
     if (this.settings.socket && this.settings.initialState) {
@@ -457,23 +458,30 @@ export class Game extends Scene {
     });
 
     if (args.state === "finished" && !this.children.getByName("scoreboard")) {
-      this.showScoreboard(args.marbles);
+      this.showScoreboard(args.marbles, args.winner);
       this.settings.onFinished?.();
     }
   }
 
-  private showScoreboard(marbles: Marble[]) {
-    const board = [...marbles]
-      .sort((a, b) => b.score - a.score)
-      .map((marble, index) => `${index + 1}. ${marble.name}  ${marble.score}점`)
-      .join("\n");
+  private showScoreboard(marbles: Marble[], winner?: Marble) {
+    const ranked = marbles.filter((marble) => !marble.eliminated).sort((a, b) => b.score - a.score);
+    const board = [
+      ...ranked.map((marble, index) => `${index + 1}. ${marble.name}  ${marble.score}점`),
+      ...marbles.filter((marble) => marble.eliminated).map((marble) => `이탈 · ${marble.name}  ${marble.score}점`),
+    ].join("\n");
+    const reason = !winner ? "우승자 없음"
+      : ranked.length === 1 && marbles.length > 1 ? `${winner.name}님 우승 · 상대 이탈`
+        : ranked.filter((marble) => marble.score === winner.score).length > 1
+          ? `${winner.name}님 우승 · 동점 시 참가 순서 우선`
+          : `${winner.name}님 우승 · 최고 점수 ${winner.score}점`;
     this.add
-      .text(300, 650, `최종 순위\n\n${board}`, {
+      .text(300, 650, `최종 순위\n${reason}\n\n${board}`, {
         color: "#f7f1df",
         fontSize: 28,
         align: "center",
         backgroundColor: "#192c25",
         padding: { x: 24, y: 20 },
+        wordWrap: { width: 500, useAdvancedWrap: true },
       })
       .setName("scoreboard")
       .setOrigin(0.5)

@@ -2,6 +2,7 @@ import { io, Socket } from "socket.io-client";
 import StartGame from "./game/main";
 import type { Game as PhaserGame } from "phaser";
 import { TURN_SECONDS, type Difficulty } from "./constants";
+import type { Hole } from "./system";
 import { openLoginPage, readAccountSession, showLeaderboard, showProfile } from "./account-ui";
 
 export type GameSettings = {
@@ -18,6 +19,7 @@ export type GameSettings = {
   turnId?: number;
   socket?: Socket;
   difficulty?: Difficulty;
+  holes?: readonly Hole[];
   hostId?: number;
   rematchReady?: boolean;
   onFinished?: () => void;
@@ -32,12 +34,23 @@ type LobbyRoom = {
   count: number;
   maxPlayers: number;
   creatorName: string;
+  difficulty: Difficulty;
+  variant: "classic" | "quick";
 };
 const ROOMS_PER_PAGE = 5;
+const difficultyLabels: Record<Difficulty, string> = { easy: "쉬움", normal: "보통", hard: "어려움" };
+const difficultyOptions = (Object.keys(TURN_SECONDS) as Difficulty[]).map((value) =>
+  `<option value="${value}" ${value === "normal" ? "selected" : ""}>${difficultyLabels[value]} · ${TURN_SECONDS[value]}초</option>`,
+).join("");
+
+function roomSettings({ difficulty = "normal", variant }: LobbyRoom) {
+  const rules = variant === "quick" ? "빠른 대전 · 구멍 3개" : "기본 대전 · 구멍 6개";
+  return `${rules} · ${difficultyLabels[difficulty]} ${TURN_SECONDS[difficulty]}초`;
+}
 
 type WaitingRoomUpdate = LobbyRoom & {
   hostId: number;
-  players?: { id: number; name: string; isHost: boolean }[];
+  players?: { id: number; name: string; isHost: boolean; ready: boolean; connected: boolean }[];
   status: string;
   rematchReady?: boolean;
 };
@@ -49,6 +62,7 @@ type GameStartPayload = {
   turnId: number;
   deadline?: number;
   difficulty?: Difficulty;
+  holes?: Hole[];
   hostId?: number;
   rematchReady?: boolean;
   players: { id: number; name: string }[];
@@ -177,7 +191,7 @@ async function startRankedPractice(button: HTMLButtonElement, status: HTMLElemen
       names: round.players.map((player) => player.name),
       playerIds: round.players.map((player) => player.id),
       roomId: round.roomId, gameId: round.gameId, playerId: round.playerId,
-      turnId: round.turnId, hostId: round.hostId, difficulty: round.difficulty,
+      turnId: round.turnId, hostId: round.hostId, difficulty: round.difficulty, holes: round.holes,
       rematchReady: round.rematchReady, initialState: round.state,
       serverUrl: SERVER_URL, socket: current,
     });
@@ -202,13 +216,24 @@ function showMultiplayer(root: HTMLElement) {
         <h1>멀티플레이 대기실</h1>
         <div id="room-setup" class="lobby-sections">
           <form id="create-room" class="panel room-create">
-            <div class="room-field">
+            <div class="room-field room-title-field">
               <label for="room-title">방 제목</label>
               <input id="room-title" name="title" maxlength="40" required>
             </div>
             <div class="room-field">
               <label for="count">최대 인원</label>
               <select id="count" name="count"><option value="2">2명</option><option value="3">3명</option><option value="4">4명</option></select>
+            </div>
+            <div class="room-field">
+              <label for="room-variant">대전 방식</label>
+              <select id="room-variant" name="variant">
+                <option value="classic">기본 · 6개</option>
+                <option value="quick">빠른 · 3개</option>
+              </select>
+            </div>
+            <div class="room-field">
+              <label for="room-difficulty">난이도</label>
+              <select id="room-difficulty" name="difficulty">${difficultyOptions}</select>
             </div>
             <button id="create" type="submit" disabled>방 만들기</button>
           </form>
@@ -243,6 +268,7 @@ function showMultiplayer(root: HTMLElement) {
   let leavingToMain = false;
   let latestWaitingRoomUpdate: WaitingRoomUpdate | undefined;
   const publicRooms = new Map<string, LobbyRoom>();
+  const createButton = root.querySelector<HTMLButtonElement>("#create")!;
   const roomList = root.querySelector<HTMLUListElement>("#room-list")!;
   const roomListEmpty = root.querySelector<HTMLElement>("#room-list-empty")!;
   const pagination = root.querySelector<HTMLElement>("#room-pagination")!;
@@ -265,7 +291,9 @@ function showMultiplayer(root: HTMLElement) {
       title.textContent = room.title;
       const description = document.createElement("span");
       description.textContent = `개설자 ${room.creatorName} · ${room.count}/${room.maxPlayers}명`;
-      details.append(title, description);
+      const rules = document.createElement("span");
+      rules.textContent = roomSettings(room);
+      details.append(title, description, rules);
       const join = document.createElement("button");
       join.type = "button";
       join.className = "room-join";
@@ -300,7 +328,7 @@ function showMultiplayer(root: HTMLElement) {
   });
   const setActions = (disabled: boolean) => {
     requestPending = disabled;
-    setLobbyButtons(root, disabled || !currentSocket.connected);
+    createButton.disabled = disabled || !currentSocket.connected;
     renderRoomList();
   };
   const onRoomList = (rooms: LobbyRoom[]) => {
@@ -406,7 +434,9 @@ function showMultiplayer(root: HTMLElement) {
   currentSocket.on("disconnect", () => {
     if (generation === screenGeneration && screen === "waiting" && !leavingToMain) {
       requestPending = false;
-      setLobbyButtons(root, true);
+      createButton.disabled = true;
+      root.querySelectorAll<HTMLButtonElement>("#room-ready, #lobby-start-button")
+        .forEach((button) => { button.disabled = true; });
       publicRooms.clear();
       renderRoomList();
       status.textContent = "서버 연결이 끊겼습니다. 다시 연결하는 중입니다…";
@@ -454,6 +484,7 @@ function showMultiplayer(root: HTMLElement) {
       playerId: data.playerId,
       hostId: data.hostId,
       difficulty: data.difficulty,
+      holes: data.holes,
       rematchReady: data.rematchReady,
       reconnectToken: roomSession?.token,
       turnId: data.turnId,
@@ -500,7 +531,7 @@ function showMultiplayer(root: HTMLElement) {
     setActions(true);
     currentSocket.emit(
       "room:create",
-      { title, maxPlayers: Number(form.get("count")) },
+      { title, maxPlayers: Number(form.get("count")), difficulty: form.get("difficulty"), variant: form.get("variant") },
       (result: { ok: boolean; error?: string; playerId?: number; reconnectToken?: string }) => {
         if (!result?.ok) onError(result?.error || "방 생성에 실패했습니다.");
       },
@@ -538,7 +569,9 @@ function waitingPanel(hidden = false) {
         <div><span class="field-label">방 제목</span><strong id="waiting-title" class="waiting-title">—</strong></div>
         <span id="waiting-count"></span>
       </div>
+      <p id="waiting-rules" class="room-hint"></p>
       <ul id="waiting-players" class="player-list" aria-label="참가자"></ul>
+      <button id="room-ready" type="button" hidden>준비하기</button>
       <button id="lobby-start-button" type="button" hidden>게임 시작</button>
       <button id="waiting-leave" class="secondary-button" type="button">방 나가기</button>
     </section>`;
@@ -556,29 +589,50 @@ function renderWaitingRoom(
   root.querySelector("h1")!.textContent = "대기방";
   root.querySelector("#waiting-title")!.textContent = room.title;
   root.querySelector("#waiting-count")!.textContent = `${room.count} / ${room.maxPlayers}명`;
+  root.querySelector("#waiting-rules")!.textContent = roomSettings(room);
   const players = (room.players ?? []).map((player) => {
     const row = document.createElement("li");
     row.textContent = player.name;
-    if (player.isHost) {
-      const badge = document.createElement("span");
-      badge.textContent = "방장";
-      row.append(badge);
-    }
+    const badge = document.createElement("span");
+    badge.textContent = !player.connected ? "연결 끊김"
+      : player.isHost ? "방장"
+        : player.ready ? "준비 완료" : "준비 중";
+    row.append(badge);
     return row;
   });
   root.querySelector("#waiting-players")!.replaceChildren(...players);
   const button = root.querySelector<HTMLButtonElement>("#lobby-start-button")!;
-  const isHost = roomSession?.playerId === room.hostId;
+  const readyButton = root.querySelector<HTMLButtonElement>("#room-ready")!;
+  const me = room.players?.find((player) => player.id === roomSession?.playerId);
+  const isHost = me?.isHost;
   const isFull = room.count >= room.maxPlayers;
-  button.hidden = !isHost || !isFull || room.status !== "waiting";
-  button.disabled = !socket.connected;
+  const allReady = room.players?.every((player) => player.connected && player.ready);
+  const waiting = room.status === "waiting";
+  readyButton.hidden = !me || Boolean(isHost) || !waiting;
+  readyButton.disabled = !socket.connected || !me?.connected;
+  readyButton.textContent = me?.ready ? "준비 취소" : "준비하기";
+  readyButton.onclick = async () => {
+    if (readyButton.disabled || !me) return;
+    readyButton.disabled = true;
+    try {
+      const result = await socket.timeout(3000).emitWithAck("room:ready", { roomId: room.roomId, ready: !me.ready });
+      if (!result?.ok) status.textContent = result?.error || "준비 상태를 변경하지 못했습니다.";
+    } catch {
+      status.textContent = "준비 상태를 변경하지 못했습니다. 다시 시도해 주세요.";
+    } finally {
+      readyButton.disabled = !socket.connected;
+    }
+  };
+  button.hidden = !isHost || !waiting;
+  button.disabled = !socket.connected || !isFull || !allReady;
   status.textContent = !isFull
     ? `${room.maxPlayers - room.count}명 더 입장하면 시작할 수 있습니다.`
-    : isHost ? "모든 참가자가 입장했습니다." : "방장이 게임을 시작할 때까지 기다려 주세요.";
+    : !allReady ? "참가자가 모두 준비하면 시작할 수 있습니다."
+      : isHost ? "모든 참가자가 준비했습니다." : "방장이 게임을 시작할 때까지 기다려 주세요.";
   button.onclick = () => {
     button.disabled = true;
     socket.emit("room:start", { roomId: room.roomId }, (result: { ok: boolean }) => {
-      if (!result?.ok) button.disabled = false;
+      if (!result?.ok) button.disabled = !socket.connected || !isFull || !allReady;
     });
   };
 }
@@ -625,6 +679,7 @@ function showWaiting(
       playerId: data.playerId,
       hostId: data.hostId,
       difficulty: data.difficulty,
+      holes: data.holes,
       rematchReady: data.rematchReady,
       reconnectToken: roomSession?.token,
       turnId: data.turnId,
@@ -649,14 +704,6 @@ function showWaiting(
   socket.on("game:start", onStart);
   socket.on("game:error", onError);
   if (initialRoom) applyWaitingRoomUpdate(initialRoom);
-}
-
-function setLobbyButtons(root: HTMLElement, disabled: boolean) {
-  root
-    .querySelectorAll<HTMLButtonElement>("#create, #lobby-start-button")
-    .forEach((button) => {
-      button.disabled = disabled;
-    });
 }
 
 function saveSession(roomId: string, playerId: number, token: string) {
@@ -723,6 +770,7 @@ function start(settings: GameSettings, showGuide = true) {
       gameId: data.gameId,
       turnId: data.turnId,
       difficulty: data.difficulty,
+      holes: data.holes,
       hostId: data.hostId,
       rematchReady: data.rematchReady,
       playerId: data.playerId,
@@ -758,11 +806,7 @@ function start(settings: GameSettings, showGuide = true) {
     form.innerHTML = `
       <div class="result-controls">
         <label for="rematch-difficulty">다음 경기 난이도</label>
-        <select id="rematch-difficulty">
-          <option value="easy">쉬움 · ${TURN_SECONDS.easy}초</option>
-          <option value="normal">보통 · ${TURN_SECONDS.normal}초</option>
-          <option value="hard">어려움 · ${TURN_SECONDS.hard}초</option>
-        </select>
+        <select id="rematch-difficulty">${difficultyOptions}</select>
         <button type="submit">재대결</button>
       </div>
       <p class="status" role="status"></p>`;

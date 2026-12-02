@@ -46,6 +46,8 @@ const HOLES = [
   { x: 100, y: 400 },
   { x: 300, y: 150 },
 ];
+const QUICK_HOLES = HOLES.slice(0, 3);
+const roomHoles = (room) => room.variant === "quick" ? QUICK_HOLES : HOLES;
 
 const sessionTokenOf = (value) =>
   typeof value === "string" && /^[a-f0-9]{64}$/.test(value) ? value : "";
@@ -67,6 +69,8 @@ function lobbyEntry(roomId, room) {
     count: room.players.length,
     maxPlayers: room.maxPlayers,
     creatorName: room.creatorName,
+    difficulty: room.difficulty,
+    variant: room.variant ?? "classic",
   };
 }
 
@@ -76,7 +80,10 @@ function roomSummary(roomId, room) {
     hostId: room.hostId,
     status: room.status,
     rematchReady: canRematch(room),
-    players: room.players.map(({ id, name }) => ({ id, name, isHost: id === room.hostId })),
+    players: room.players.map(({ id, name, ready, status }) => ({
+      id, name, isHost: id === room.hostId, ready: id === room.hostId || Boolean(ready),
+      connected: status === "connected",
+    })),
   };
 }
 
@@ -95,6 +102,7 @@ function gameStartData(roomId, room, player) {
     deadline: room.deadline,
     hostId: room.hostId,
     difficulty: room.difficulty,
+    holes: roomHoles(room).map((hole, id) => ({ ...hole, id })),
     rematchReady: canRematch(room),
     players: room.state.marbles.map(({ id, name }) => ({ id, name })),
     state: snapshot(room),
@@ -343,6 +351,7 @@ function markDisconnected(socket, requestedRoom) {
   if (!room || !player || player.status === "eliminated") return;
   player.socketId = undefined;
   player.status = "disconnected";
+  player.ready = false;
   socketRooms.delete(socket.id);
   io.to(id).emit("player:disconnected", { playerId: player.id, graceMs: RECONNECT_GRACE_MS });
   pauseForDisconnect(id, room, player);
@@ -463,6 +472,12 @@ io.on("connection", (socket) => {
       return emitError(socket, "요청이 너무 많습니다. 잠시 후 다시 시도하세요.", ack);
     if (socketRooms.has(socket.id)) return emitError(socket, "먼저 현재 방에서 나가세요.", ack);
     const maxPlayers = Number(payload?.maxPlayers);
+    const difficulty = payload?.difficulty ?? "normal";
+    const variant = payload?.variant ?? "classic";
+    if (typeof difficulty !== "string" || !Object.hasOwn(TURN_LIMITS, difficulty) ||
+        (variant !== "classic" && variant !== "quick")) {
+      return emitError(socket, "대전 방식과 난이도를 확인해 주세요.", ack);
+    }
     const title = typeof payload?.title === "string" ? payload.title.trim() : "";
     if (!title || title.length > 40 || /[\p{Cc}]/u.test(title))
       return emitError(socket, "방 제목은 1~40자로 입력해 주세요.", ack);
@@ -503,7 +518,8 @@ io.on("connection", (socket) => {
       turnId: 0,
       turnPlayerId: 0,
       deadline: 0,
-      difficulty: "normal",
+      difficulty,
+      variant,
       moving: false,
       paused: false,
       pausedRemainingMs: 0,
@@ -602,6 +618,20 @@ io.on("connection", (socket) => {
     });
   });
 
+  socket.on("room:ready", (payload, ack) => {
+    const id = roomIdOf(payload?.roomId);
+    const room = rooms.get(id);
+    const player = room?.players.find((candidate) => candidate.socketId === socket.id);
+    if (!player || room.status !== "waiting" || player.id === room.hostId || typeof payload?.ready !== "boolean") {
+      return emitAck(ack, { ok: false, error: "준비 상태를 변경할 수 없습니다." });
+    }
+    if (player.ready !== payload.ready) {
+      player.ready = payload.ready;
+      publish(id);
+    }
+    emitAck(ack, { ok: true });
+  });
+
   socket.on("room:start", (payload, ack) => {
     const id = roomIdOf(payload?.roomId);
     const room = rooms.get(id);
@@ -613,6 +643,8 @@ io.on("connection", (socket) => {
       room.players.some((player) => player.status !== "connected")
     )
       return emitError(socket, "게임을 시작할 수 없습니다.", ack);
+    if (room.players.some((player) => player.id !== room.hostId && !player.ready))
+      return emitError(socket, "참가자가 모두 준비하면 시작할 수 있습니다.", ack);
     startRound(id, room);
     emitAck(ack, { ok: true });
   });
@@ -678,7 +710,8 @@ io.on("connection", (socket) => {
     room.moving = true;
     const startX = current.x;
     const startY = current.y;
-    const contact = firstShotContact(current, { x, y }, room.state.marbles, HOLES[current.hole]);
+    const holes = roomHoles(room);
+    const contact = firstShotContact(current, { x, y }, room.state.marbles, holes[current.hole]);
     current.x = x;
     current.y = y;
     current.inHole = false;
@@ -724,8 +757,8 @@ io.on("connection", (socket) => {
       current.x = contact.target.x;
       current.y = contact.target.y;
       current.hole += 1;
-      current.inHole = current.hole < HOLES.length;
-      current.lion = current.hole >= HOLES.length;
+      current.inHole = current.hole < holes.length;
+      current.lion = current.hole >= holes.length;
       io.to(id).emit("game:impact", {
         gameId: room.gameId, kind: current.lion ? "transform" : "hole", x: current.x, y: current.y, score: 2,
       });
