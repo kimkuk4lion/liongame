@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="512" height="512" fill="none">
+  <!-- Lion Mane (Left Warm Gold, Right Terracotta) -->
+  <path d="M32 6C24.5 6 19.2 9.8 17.5 13.5C12.2 14.3 8.5 19.2 9.5 24.8C6.5 28.5 6.8 34.5 10.2 38.2C9.5 43.8 13.4 49 19 49.8C22 54.5 27 57.5 32 58V6Z" fill="#E59819" stroke="#7A3000" stroke-width="2.5" stroke-linejoin="round"/>
+  <path d="M32 6C39.5 6 44.8 9.8 46.5 13.5C51.8 14.3 55.5 19.2 54.5 24.8C57.5 28.5 57.2 34.5 53.8 38.2C54.5 43.8 50.6 49 45 49.8C42 54.5 37 57.5 32 58V6Z" fill="#C85A17" stroke="#7A3000" stroke-width="2.5" stroke-linejoin="round"/>
+
+  <!-- Ears -->
+  <circle cx="19" cy="18" r="5.5" fill="#F4B233" stroke="#7A3000" stroke-width="2.5"/>
+  <circle cx="19" cy="18" r="2.2" fill="#9C3F00"/>
+  <circle cx="45" cy="18" r="5.5" fill="#F4B233" stroke="#7A3000" stroke-width="2.5"/>
+  <circle cx="45" cy="18" r="2.2" fill="#9C3F00"/>
+
+  <!-- Lion Face -->
+  <rect x="17" y="17" width="30" height="26" rx="13" fill="#F7BC42" stroke="#7A3000" stroke-width="2.5"/>
+
+  <!-- Happy Eyes -->
+  <path d="M22.5 27.5C22.5 25.5 25.5 25.5 25.5 27.5" stroke="#7A3000" stroke-width="2.8" stroke-linecap="round"/>
+  <path d="M38.5 27.5C38.5 25.5 41.5 25.5 41.5 27.5" stroke="#7A3000" stroke-width="2.8" stroke-linecap="round"/>
+
+  <!-- Snout & Nose -->
+  <ellipse cx="32" cy="34.5" rx="8.5" ry="5.5" fill="#FEF3D6"/>
+  <path d="M29 31.5H35L32 35Z" fill="#9C3F00" stroke="#7A3000" stroke-width="1.5" stroke-linejoin="round"/>
+  <path d="M27.5 36.5C29 38 31 38 32 36.5C33 38 35 38 36.5 36.5" stroke="#7A3000" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Oasis Teal Marble -->
+  <circle cx="32" cy="46.5" r="9.5" fill="#1F8A7B" stroke="#003731" stroke-width="2.5"/>
+  <circle cx="32" cy="46.5" r="7" fill="#2CA594"/>
+  <ellipse cx="28.8" cy="43" rx="2.5" ry="1.4" transform="rotate(-35 28.8 43)" fill="#FFFFFF" opacity="0.85"/>
+  <circle cx="35.5" cy="50" r="1.2" fill="#A3F1E2" opacity="0.75"/>
+
+  <!-- Paws Holding Marble -->
+  <rect x="16" y="42" width="10" height="7.5" rx="3.75" fill="#F7BC42" stroke="#7A3000" stroke-width="2.5"/>
+  <rect x="38" y="42" width="10" height="7.5" rx="3.75" fill="#F7BC42" stroke="#7A3000" stroke-width="2.5"/>
+</svg>
