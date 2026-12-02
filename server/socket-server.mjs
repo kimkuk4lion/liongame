@@ -694,10 +694,13 @@ io.on("connection", (socket) => {
         other.alive = false;
         current.score += 2;
         io.to(id).emit("game:lion-hit", { gameId: room.gameId, x: other.x, y: other.y });
+        io.to(id).emit("game:impact", { gameId: room.gameId, kind: "lion-hit", x: other.x, y: other.y, score: 2 });
       } else if (other.lion) {
         current.alive = false;
+        io.to(id).emit("game:impact", { gameId: room.gameId, kind: "collision", x: other.x, y: other.y, score: 0 });
       } else {
         current.score += 1;
+        io.to(id).emit("game:impact", { gameId: room.gameId, kind: "collision", x: other.x, y: other.y, score: 1 });
         other.inHole = false;
         const hitX = other.x - contact.x;
         const hitY = other.y - contact.y;
@@ -723,6 +726,9 @@ io.on("connection", (socket) => {
       current.hole += 1;
       current.inHole = current.hole < HOLES.length;
       current.lion = current.hole >= HOLES.length;
+      io.to(id).emit("game:impact", {
+        gameId: room.gameId, kind: current.lion ? "transform" : "hole", x: current.x, y: current.y, score: 2,
+      });
     }
     room.version += 1;
     room.moving = false;

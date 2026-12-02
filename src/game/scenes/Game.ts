@@ -1,9 +1,10 @@
 import type { Socket } from "socket.io-client";
 import { Scene } from "phaser";
 import { firstShotContact } from "../../../server/shot-contact.mjs";
-import { AIM_SENSITIVITY, GAME_HEIGHT, GAME_WIDTH, TURN_SECONDS } from "../../constants";
+import { AIM_SENSITIVITY, GAME_HEIGHT, GAME_WIDTH, MOVE_DURATION, TURN_SECONDS } from "../../constants";
 import type { GameSettings } from "../../main";
-import { Marble, RenderArgs, System } from "../../system";
+import { Marble, RenderArgs, ShotImpact, System } from "../../system";
+import { showImpact } from "../impact-effects";
 
 const MIN_PULL_DISTANCE = 6;
 const MIN_SHOT_DISTANCE = 8;
@@ -12,7 +13,7 @@ type TurnHud = {
   description: Phaser.GameObjects.Text;
   details: Phaser.GameObjects.Text;
   timer: Phaser.GameObjects.Text;
-  activeRing: Phaser.GameObjects.Arc;
+  activeRing: Phaser.GameObjects.Graphics;
   goalRing: Phaser.GameObjects.Arc;
   goalNumber: Phaser.GameObjects.Text;
 };
@@ -55,6 +56,7 @@ export class Game extends Scene {
   create() {
     const marbleImages: Phaser.GameObjects.Image[] = [];
     const labels: Phaser.GameObjects.Text[] = [];
+    const lionBadges: Phaser.GameObjects.Graphics[] = [];
     this.add.rectangle(300, 44, 580, 72, 0x192c25).setDepth(9);
     const description = this.add.text(22, 16, "", {
       color: "#f7f1df",
@@ -73,7 +75,9 @@ export class Game extends Scene {
       fontSize: 26,
       fontStyle: "bold",
     }).setOrigin(1, 0).setDepth(10);
-    const activeRing = this.add.circle(0, 0, 19).setStrokeStyle(3, 0xdb9d33).setDepth(2);
+    const activeRing = this.add.graphics().setDepth(2);
+    activeRing.lineStyle(3, 0x315747).strokeCircle(0, 0, 17);
+    activeRing.lineStyle(2, 0xdb9d33).strokeCircle(0, 0, 22);
     const goalRing = this.add.circle(0, 0, 25).setStrokeStyle(4, 0xdb9d33).setDepth(2);
     const goalNumber = this.add.text(0, 0, "", {
       color: "#ffe2a9",
@@ -139,11 +143,11 @@ export class Game extends Scene {
       (args) => {
         if (this.aim && (args.turn !== this.aim.turn || args.state !== "wait_move" || args.remainingSeconds === 0))
           this.cancelAim(aimLine, pullLine, trajectory, powerText);
-        this.render(args, marbleImages, labels, hud);
+        this.render(args, marbleImages, labels, lionBadges, hud);
       },
       this.settings.names,
       Boolean(this.settings.socket),
-      (x, y) => this.showLionHit(x, y),
+      (impact) => showImpact(this, impact),
       TURN_SECONDS[this.settings.difficulty ?? "normal"],
     );
     this.system = system;
@@ -173,11 +177,12 @@ export class Game extends Scene {
     };
     if (this.settings.socket) {
       this.socket = this.settings.socket;
-      const onLionHit = (hit: { gameId: number; x: number; y: number }) => {
-        if (hit.gameId === this.settings.gameId) this.showLionHit(hit.x, hit.y);
+      const onImpact = (impact: ShotImpact & { gameId: number }) => {
+        if (impact.gameId !== this.settings.gameId) return;
+        this.time.delayedCall(MOVE_DURATION * 0.7, () => showImpact(this, impact));
       };
-      this.socket.on("game:lion-hit", onLionHit);
-      this.cleanup.push(() => this.socket?.off("game:lion-hit", onLionHit));
+      this.socket.on("game:impact", onImpact);
+      this.cleanup.push(() => this.socket?.off("game:impact", onImpact));
       this.socket.on("game:state", onState);
       this.cleanup.push(() => this.socket?.off("game:state", onState));
       const onError = (message: string) => {
@@ -381,11 +386,20 @@ export class Game extends Scene {
     args: RenderArgs,
     marbleImages: Phaser.GameObjects.Image[],
     labels: Phaser.GameObjects.Text[],
+    lionBadges: Phaser.GameObjects.Graphics[],
     { description, details, timer, activeRing, goalRing, goalNumber }: TurnHud,
   ) {
     if (marbleImages.length === 0) {
       args.marbles.forEach(() => {
         marbleImages.push(this.add.image(0, 0, "marble_green").setDepth(1));
+        const crown = this.add.graphics().setDepth(2);
+        const outline = [
+          { x: -8, y: 5 }, { x: -10, y: -5 }, { x: -4, y: -1 }, { x: 0, y: -7 },
+          { x: 4, y: -1 }, { x: 10, y: -5 }, { x: 8, y: 5 },
+        ];
+        crown.fillStyle(0xffe5a1).fillPoints(outline, true);
+        crown.lineStyle(1.5, 0x3d251a).strokePoints(outline, true);
+        lionBadges.push(crown);
         labels.push(
           this.add
             .text(0, 0, "", {
@@ -437,6 +451,7 @@ export class Game extends Scene {
       const label = labels[i];
       image.setPosition(marble.x, marble.y).setTexture(marble.lion ? "marble_red" : "marble_green");
       image.setAlpha(marble.alive ? 1 : 0);
+      lionBadges[i].setPosition(marble.x, marble.y).setVisible(marble.alive && marble.lion);
       label.setPosition(marble.x, marble.y - 18).setText(`${marble.name} · ${marble.score}`);
       label.setAlpha(marble.alive ? (marble.id === args.turn ? 1 : 0.65) : 0);
     });
@@ -445,34 +460,6 @@ export class Game extends Scene {
       this.showScoreboard(args.marbles);
       this.settings.onFinished?.();
     }
-  }
-
-  private showLionHit(x: number, y: number) {
-    const ring = this.add.circle(x, y, 16, 0xf1cc83, 0.25)
-      .setStrokeStyle(3, 0xffd166)
-      .setDepth(11);
-    const points = this.add.text(
-      Phaser.Math.Clamp(x, 36, this.scale.width - 36),
-      Math.max(60, y - 22),
-      "+2",
-      { color: "#ffe2a9", fontSize: "26px", fontStyle: "bold", stroke: "#192c25", strokeThickness: 5 },
-    ).setOrigin(0.5).setDepth(12);
-    this.tweens.add({
-      targets: ring,
-      scale: 3.5,
-      alpha: 0,
-      duration: 460,
-      ease: "Quad.Out",
-      onComplete: () => ring.destroy(),
-    });
-    this.tweens.add({
-      targets: points,
-      y: points.y - 30,
-      alpha: 0,
-      duration: 700,
-      ease: "Quad.Out",
-      onComplete: () => points.destroy(),
-    });
   }
 
   private showScoreboard(marbles: Marble[]) {
