@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "./generated/prisma/client.mts";
+import { MULTI_WIN_REWARD, PRACTICE_REWARD, SKIN_PRICE, findSkin } from "./skins.mjs";
 
 const sessionSeconds = 30 * 24 * 60 * 60;
 const loginSeconds = 600;
@@ -98,7 +99,7 @@ export async function createAccounts({
     if (!db || !isToken(session)) return null;
     const current = await db.loginSession.findUnique({
       where: { tokenHash: hash(session), expiresAt: { gt: new Date() } },
-      select: { member: { select: { id: true, nickname: true } } },
+      select: { member: { select: { id: true, nickname: true, backgroundSkin: true, marbleSkin: true } } },
     });
     return current?.member ?? null;
   }
@@ -180,7 +181,9 @@ export async function createAccounts({
     }
     if (req.method === "GET" && url.pathname === "/api/auth/session") {
       const account = await member(req);
-      return json(res, 200, { loginEnabled, member: account ? { nickname: account.nickname } : null });
+      return json(res, 200, { loginEnabled, member: account ? {
+        nickname: account.nickname, backgroundSkin: account.backgroundSkin, marbleSkin: account.marbleSkin,
+      } : null });
     }
     if (url.pathname === "/api/auth/profile" && (req.method === "GET" || req.method === "PATCH")) {
       if (req.method === "PATCH" && (!appUrl || req.headers.origin !== appUrl.origin)) {
@@ -235,14 +238,114 @@ export async function createAccounts({
         rank: Number(rank), nickname, value: Number(value),
       })) });
     }
+    if (url.pathname.startsWith("/api/shop")) return shop(req, res, url);
     return json(res, 404, { error: "요청을 찾을 수 없습니다." });
   }
 
+  async function shopState(memberId) {
+    const row = await db.member.findUnique({
+      where: { id: memberId },
+      select: {
+        points: true, practiceGames: true, multiWins: true, backgroundSkin: true, marbleSkin: true,
+        skins: { select: { skinId: true } },
+      },
+    });
+    if (!row) return null;
+    return {
+      points: row.points,
+      price: SKIN_PRICE,
+      practiceGames: row.practiceGames,
+      multiWins: row.multiWins,
+      practiceReward: PRACTICE_REWARD,
+      multiWinReward: MULTI_WIN_REWARD,
+      owned: row.skins.map(({ skinId }) => skinId).filter((id) => findSkin(id)),
+      equipped: { background: row.backgroundSkin, marble: row.marbleSkin },
+    };
+  }
+
+  async function shop(req, res, url) {
+    if (!db) return json(res, 503, { error: "데이터베이스가 연결되지 않았습니다." });
+    if (req.method === "POST" && (!appUrl || req.headers.origin !== appUrl.origin)) {
+      return json(res, 403, { error: "허용되지 않은 요청입니다." });
+    }
+    const account = await member(req);
+    if (!account) return json(res, 401, { error: "카카오 로그인 후 이용할 수 있습니다." });
+    if (req.method === "GET" && url.pathname === "/api/shop") {
+      return json(res, 200, await shopState(account.id));
+    }
+    if (req.method === "POST" && url.pathname === "/api/shop/purchase") {
+      const body = await readJson(req);
+      const skin = findSkin(body?.skinId);
+      if (!skin) return json(res, 400, { error: "존재하지 않는 스킨입니다." });
+      const outcome = await db.$transaction(async (tx) => {
+        const owned = await tx.memberSkin.findUnique({
+          where: { memberId_skinId: { memberId: account.id, skinId: skin.id } }, select: { skinId: true },
+        });
+        if (owned) return "owned";
+        const { count } = await tx.member.updateMany({
+          where: { id: account.id, points: { gte: SKIN_PRICE } },
+          data: { points: { decrement: SKIN_PRICE } },
+        });
+        if (!count) return "points";
+        await tx.memberSkin.create({ data: { memberId: account.id, skinId: skin.id } });
+        return "ok";
+      }).catch((error) => {
+        if (error?.code === "P2002") return "owned";
+        throw error;
+      });
+      if (outcome === "owned") return json(res, 409, { error: "이미 보유한 스킨입니다." });
+      if (outcome === "points") return json(res, 400, { error: "포인트가 부족합니다." });
+      return json(res, 200, await shopState(account.id));
+    }
+    if (req.method === "POST" && url.pathname === "/api/shop/equip") {
+      const body = await readJson(req);
+      const type = body?.type;
+      if (type !== "background" && type !== "marble") return json(res, 400, { error: "스킨 종류를 확인해 주세요." });
+      const skinId = body?.skinId ?? null;
+      if (skinId !== null) {
+        if (!findSkin(skinId, type)) return json(res, 400, { error: "존재하지 않는 스킨입니다." });
+        const owned = await db.memberSkin.findUnique({
+          where: { memberId_skinId: { memberId: account.id, skinId } }, select: { skinId: true },
+        });
+        if (!owned) return json(res, 403, { error: "구매한 스킨만 적용할 수 있습니다." });
+      }
+      await db.member.update({
+        where: { id: account.id },
+        data: type === "background" ? { backgroundSkin: skinId } : { marbleSkin: skinId },
+      });
+      return json(res, 200, await shopState(account.id));
+    }
+    return json(res, 404, { error: "요청을 찾을 수 없습니다." });
+  }
+
+  // Saves a finished round once and awards points: practice rounds count completed games,
+  // multiplayer rounds count wins. Returns the reward only when this call recorded the round.
   async function record(roundId, memberId, mode, score) {
-    if (!db || !memberId) return;
-    await db.matchResult.createMany({
-      data: { roundId, memberId, mode, score },
-      skipDuplicates: true,
+    if (!db || !memberId) return null;
+    return db.$transaction(async (tx) => {
+      const { count } = await tx.matchResult.createMany({
+        data: { roundId, memberId, mode, score },
+        skipDuplicates: true,
+      });
+      if (!count) return null;
+      const field = mode === "practice" ? "practiceGames" : "multiWins";
+      const rule = mode === "practice" ? PRACTICE_REWARD : MULTI_WIN_REWARD;
+      const counted = await tx.member.update({
+        where: { id: memberId },
+        data: { [field]: { increment: 1 } },
+        select: { [field]: true, points: true },
+      });
+      const progress = counted[field];
+      const earned = progress % rule.every === 0 ? rule.points : 0;
+      let points = counted.points;
+      if (earned) {
+        ({ points } = await tx.member.update({
+          where: { id: memberId },
+          data: { points: { increment: earned } },
+          select: { points: true },
+        }));
+      }
+      return { mode, earned, points, progress: progress % rule.every, every: rule.every };
     });
   }
 

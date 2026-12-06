@@ -5,6 +5,7 @@ import { AIM_SENSITIVITY, GAME_HEIGHT, GAME_WIDTH, MOVE_DURATION, TURN_SECONDS }
 import type { GameSettings } from "../../main";
 import { Marble, RenderArgs, ShotImpact, System } from "../../system";
 import { showImpact } from "../impact-effects";
+import { drawBackgroundSkin, marbleSkinTexture } from "../skin-art";
 
 const MIN_PULL_DISTANCE = 6;
 const MIN_SHOT_DISTANCE = 8;
@@ -27,6 +28,7 @@ export class Game extends Scene {
   private resultShown = false;
   private abortTimer: number | undefined;
   private readonly cleanup: (() => void)[] = [];
+  private skinTextures = new Map<number, string | undefined>();
 
   constructor() {
     super("Game");
@@ -52,7 +54,9 @@ export class Game extends Scene {
   }
 
   create() {
+    drawBackgroundSkin(this, this.settings.backgroundSkin);
     const marbleImages: Phaser.GameObjects.Image[] = [];
+    const skinRings: Phaser.GameObjects.Arc[] = [];
     const labels: Phaser.GameObjects.Text[] = [];
     const lionBadges: Phaser.GameObjects.Graphics[] = [];
     const activeRing = this.add.graphics().setDepth(2);
@@ -99,7 +103,7 @@ export class Game extends Scene {
       (args) => {
         if (this.aim && (args.turn !== this.aim.turn || args.state !== "wait_move" || args.remainingSeconds === 0))
           this.cancelAim(aimLine, pullLine, trajectory, powerText);
-        this.render(args, marbleImages, labels, lionBadges, hud);
+        this.render(args, marbleImages, labels, lionBadges, skinRings, hud);
       },
       this.settings.names,
       Boolean(this.settings.socket),
@@ -334,11 +338,16 @@ export class Game extends Scene {
     marbleImages: Phaser.GameObjects.Image[],
     labels: Phaser.GameObjects.Text[],
     lionBadges: Phaser.GameObjects.Graphics[],
+    skinRings: Phaser.GameObjects.Arc[],
     { activeRing, goalRing, goalNumber }: TurnHud,
   ) {
     if (marbleImages.length === 0) {
+      const playerIds = this.settings.playerIds ?? args.marbles.map((marble) => marble.id);
+      this.skinTextures = new Map(playerIds.map((id, index) =>
+        [id, marbleSkinTexture(this, this.settings.marbleSkins?.[index])]));
       args.marbles.forEach(() => {
         marbleImages.push(this.add.image(0, 0, "marble_green").setDepth(1));
+        skinRings.push(this.add.circle(0, 0, 17).setStrokeStyle(3, 0xd93b2b).setDepth(1).setVisible(false));
         const crown = this.add.graphics().setDepth(2);
         const outline = [
           { x: -8, y: 5 }, { x: -10, y: -5 }, { x: -4, y: -1 }, { x: 0, y: -7 },
@@ -379,7 +388,11 @@ export class Game extends Scene {
     args.marbles.forEach((marble, i) => {
       const image = marbleImages[i];
       const label = labels[i];
-      image.setPosition(marble.x, marble.y).setTexture(marble.lion ? "marble_red" : "marble_green");
+      const skinTexture = this.skinTextures.get(marble.id);
+      image.setPosition(marble.x, marble.y)
+        .setTexture(skinTexture ?? (marble.lion ? "marble_red" : "marble_green"));
+      // Skinned marbles keep their look as lions, so a red ring marks the lion state instead.
+      skinRings[i].setPosition(marble.x, marble.y).setVisible(Boolean(skinTexture) && marble.alive && marble.lion);
       image.setAlpha(marble.alive ? 1 : 0);
       lionBadges[i].setPosition(marble.x, marble.y).setVisible(marble.alive && marble.lion);
       label.setPosition(marble.x, marble.y - 18).setText(`${marble.name} · ${marble.score}`);

@@ -5,6 +5,8 @@ import { TURN_SECONDS, type Difficulty } from "./constants";
 import type { Hole, Marble, RenderArgs } from "./system";
 import { DEFAULT_HOLES, MAX_HOLES, MIN_HOLES, randomHoles } from "../server/round-layout.mjs";
 import { openLoginPage, readAccountSession, showLeaderboard, showProfile } from "./account-ui";
+import { showShop } from "./shop-ui";
+import { findSkin } from "../server/skins.mjs";
 
 export type GameSettings = {
   mode: "practice" | "multi";
@@ -21,6 +23,8 @@ export type GameSettings = {
   socket?: Socket;
   difficulty?: Difficulty;
   holes?: readonly Hole[];
+  marbleSkins?: (string | null)[];
+  backgroundSkin?: string | null;
   hostId?: number;
   rematchReady?: boolean;
   onHudUpdate?: (state: RenderArgs) => void;
@@ -72,7 +76,7 @@ type GameStartPayload = {
   holes?: Hole[];
   hostId?: number;
   rematchReady?: boolean;
-  players: { id: number; name: string }[];
+  players: { id: number; name: string; skin?: string | null }[];
   state: unknown;
 };
 
@@ -85,6 +89,7 @@ let screenGeneration = 0;
 let screen: "main" | "waiting" | "playing" = "main";
 let roomSession: { roomId: string; playerId: number; token?: string } | undefined;
 let navigationTimer: number | undefined;
+let backgroundSkin: string | null = null;
 
 function clearNavigationTimer() {
   if (navigationTimer !== undefined) {
@@ -117,6 +122,7 @@ async function showLobby(notice = "") {
     openLoginPage(new URLSearchParams(location.search).get("login") ?? undefined);
     return;
   }
+  backgroundSkin = session.member.backgroundSkin ?? null;
   root.innerHTML = `
     <main class="lobby">
       <div class="home">
@@ -146,6 +152,7 @@ async function showLobby(notice = "") {
         <nav class="shell-nav" aria-label="주 메뉴">
           <span aria-current="page">로비</span>
           <button id="leaderboard" type="button">순위표</button>
+          <button id="shop" type="button">상점</button>
         </nav>
         <p id="home-status" class="status" role="status"></p>
       </div>
@@ -165,11 +172,20 @@ async function showLobby(notice = "") {
       openLoginPage("logout");
     });
   });
-  root.querySelector("#leaderboard")?.addEventListener("click", () => {
+  const openLeaderboard = () => {
     socket?.disconnect();
     socket = undefined;
-    showLeaderboard(root, () => showLobby());
-  });
+    showLeaderboard(root, () => showLobby(), openShop);
+  };
+  const openShop = () => {
+    socket?.disconnect();
+    socket = undefined;
+    showShop(root, () => showLobby(), openLeaderboard, (equipped) => {
+      backgroundSkin = equipped.background;
+    });
+  };
+  root.querySelector("#leaderboard")?.addEventListener("click", openLeaderboard);
+  root.querySelector("#shop")?.addEventListener("click", openShop);
 }
 
 function showPracticeSetup(root: HTMLElement) {
@@ -223,6 +239,7 @@ async function startRankedPractice(button: HTMLButtonElement, status: HTMLElemen
     start({
       mode: "practice", playerCount: round.players.length,
       names: round.players.map((player) => player.name),
+      marbleSkins: round.players.map((player) => player.skin ?? null),
       playerIds: round.players.map((player) => player.id),
       roomId: round.roomId, gameId: round.gameId, playerId: round.playerId,
       turnId: round.turnId, hostId: round.hostId, difficulty: round.difficulty, holes: round.holes,
@@ -527,6 +544,7 @@ function showMultiplayer(root: HTMLElement) {
       mode: "multi",
       playerCount: data.players.length,
       names: data.players.map((player) => player.name),
+      marbleSkins: data.players.map((player) => player.skin ?? null),
       playerIds: data.players.map((player) => player.id),
       roomId: data.roomId,
       gameId: data.gameId,
@@ -810,6 +828,7 @@ function showWaiting(
       mode: "multi",
       playerCount: data.players.length,
       names: data.players.map((player) => player.name),
+      marbleSkins: data.players.map((player) => player.skin ?? null),
       playerIds: data.players.map((player) => player.id),
       roomId: data.roomId,
       gameId: data.gameId,
@@ -876,6 +895,21 @@ function clearSession() {
   }
 }
 
+type RoundReward = {
+  gameId: number;
+  mode: "practice" | "multi";
+  earned: number;
+  points: number;
+  progress: number;
+  every: number;
+};
+
+function rewardMessage({ mode, earned, points, progress, every }: RoundReward) {
+  if (earned) return `${earned.toLocaleString("ko-KR")} 포인트 획득! 보유 ${points.toLocaleString("ko-KR")}P`;
+  const label = mode === "practice" ? "연습 완료" : "멀티 우승";
+  return `${label} ${progress}/${every} · ${every}회 달성 시 500P`;
+}
+
 function start(settings: GameSettings, showGuide = true) {
   clearNavigationTimer();
   disposeRound?.();
@@ -914,18 +948,31 @@ function start(settings: GameSettings, showGuide = true) {
       playerCount: data.players.length,
       playerIds: data.players.map((player) => player.id),
       names: data.players.map((player) => player.name),
+      marbleSkins: data.players.map((player) => player.skin ?? null),
       initialState: data.state,
     }, data.gameId !== settings.gameId);
+  };
+  let rewardText = "";
+  let rewardTarget: HTMLElement | undefined;
+  const onReward = (reward: RoundReward) => {
+    if (reward.gameId !== settings.gameId) return;
+    rewardText = rewardMessage(reward);
+    if (rewardTarget) {
+      rewardTarget.textContent = rewardText;
+      rewardTarget.hidden = false;
+    }
   };
   if (currentSocket) {
     currentSocket.on("game:start", onNextRound);
     currentSocket.on("room:update", onRoomUpdate);
+    currentSocket.on("account:reward", onReward);
   }
   disposeRound = () => {
     active = false;
     removeGuide();
     currentSocket?.off("game:start", onNextRound);
     currentSocket?.off("room:update", onRoomUpdate);
+    currentSocket?.off("account:reward", onReward);
     disposeRound = undefined;
   };
   const leaveRound = (callback: () => void) => {
@@ -960,6 +1007,11 @@ function start(settings: GameSettings, showGuide = true) {
   arena.querySelector(".arena-title")!.append(menu);
   root.append(arena);
   const frame = arena.querySelector<HTMLElement>(".arena-frame")!;
+  const backgroundSkinStyle = findSkin(backgroundSkin, "background");
+  if (backgroundSkinStyle) {
+    const [top, bottom] = backgroundSkinStyle.colors;
+    frame.style.background = `linear-gradient(${top}, ${bottom})`;
+  }
   const score = arena.querySelector<HTMLElement>("#arena-score")!;
   const time = arena.querySelector<HTMLElement>("#arena-time")!;
   const leaderName = arena.querySelector<HTMLElement>("#arena-leader")!;
@@ -991,6 +1043,7 @@ function start(settings: GameSettings, showGuide = true) {
         <img src="./assets/stitch-lion.png" class="result-avatar" alt="">
         <h2 id="result-title" tabindex="-1"></h2>
         <p id="result-reason" class="room-hint"></p>
+        <p id="result-reward" class="result-reward" role="status" hidden></p>
       </header>
       <section class="round-ranking" aria-labelledby="result-rankings-title">
         <h3 id="result-rankings-title">최종 순위</h3>
@@ -1012,6 +1065,9 @@ function start(settings: GameSettings, showGuide = true) {
       <button id="result-leave" class="secondary-button" type="button">경기 나가기</button>`;
     form.setAttribute("aria-labelledby", "result-title");
     const resultTitle = form.querySelector<HTMLElement>("#result-title")!;
+    rewardTarget = form.querySelector<HTMLElement>("#result-reward")!;
+    rewardTarget.textContent = rewardText;
+    rewardTarget.hidden = !rewardText;
     const ranked = marbles.filter((marble) => !marble.eliminated).sort((a, b) => b.score - a.score);
     resultTitle.textContent = winner ? `${winner.name}님 우승` : "경기 종료";
     form.querySelector("#result-reason")!.textContent = !winner ? "우승자 없음"
@@ -1081,6 +1137,7 @@ function start(settings: GameSettings, showGuide = true) {
   game?.destroy(true);
   game = StartGame("arena-board", {
     ...settings,
+    backgroundSkin,
     onHudUpdate,
     onHudNotice: (message) => { turnStatus.textContent = message; },
     onFinished,
