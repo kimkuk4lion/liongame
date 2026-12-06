@@ -1,8 +1,11 @@
-export type Session = { loginEnabled: boolean; member: { nickname: string } | null };
+export type Session = {
+  loginEnabled: boolean;
+  member: { nickname: string; backgroundSkin?: string | null; marbleSkin?: string | null } | null;
+};
 type Mode = "practice" | "multi";
 type Entry = { rank: number; nickname: string; value: number };
 
-async function api<T>(path: string, options?: RequestInit): Promise<T> {
+export async function api<T>(path: string, options?: RequestInit): Promise<T> {
   const response = await fetch(path, { ...options, signal: AbortSignal.timeout(6000) });
   const data = await response.json().catch(() => null);
   if (!response.ok || !data) throw new Error(data?.error || "요청을 처리하지 못했습니다.");
@@ -88,7 +91,7 @@ export function showProfile(root: HTMLElement, onBack: () => void, onLogout: () 
   };
 }
 
-export function showLeaderboard(root: HTMLElement, onBack: () => void) {
+export function showLeaderboard(root: HTMLElement, onBack: () => void, onShop?: () => void) {
   root.innerHTML = `
     <main class="lobby">
       <div class="flow ranking-page">
@@ -108,6 +111,7 @@ export function showLeaderboard(root: HTMLElement, onBack: () => void) {
         <nav class="shell-nav" aria-label="주 메뉴">
           <button id="ranking-back" type="button">로비</button>
           <span aria-current="page">순위표</span>
+          <button id="ranking-shop" type="button">상점</button>
         </nav>
       </div>
     </main>`;
@@ -162,6 +166,9 @@ export function showLeaderboard(root: HTMLElement, onBack: () => void) {
     }
   }
   back.onclick = onBack;
+  const shop = root.querySelector<HTMLButtonElement>("#ranking-shop")!;
+  if (onShop) shop.onclick = onShop;
+  else shop.hidden = true;
   practice.onclick = () => void load("practice");
   multi.onclick = () => void load("multi");
   void load("practice");

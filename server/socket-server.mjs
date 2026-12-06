@@ -96,7 +96,7 @@ function gameStartData(roomId, room, player) {
     difficulty: room.difficulty,
     holes: room.state.holes,
     rematchReady: canRematch(room),
-    players: room.state.marbles.map(({ id, name }) => ({ id, name })),
+    players: room.state.marbles.map(({ id, name, skin }) => ({ id, name, skin })),
     state: snapshot(room),
   };
 }
@@ -194,6 +194,7 @@ function resetGameState(room) {
       inHole: true,
       score: 0,
       eliminated: false,
+      skin: player.skin ?? null,
     })),
   };
 }
@@ -226,8 +227,15 @@ function finishGame(roomId, room) {
   const memberId = room.practiceMemberId ?? winnerAccount;
   if (memberId) {
     const result = [room.roundId, memberId, room.practiceMemberId ? "practice" : "multi", winner?.score ?? 0];
-    accounts.record(...result).catch(() => {
-      setTimeout(() => accounts.record(...result).catch(() => {
+    const recipient = room.practiceMemberId
+      ? room.players[0]
+      : room.players.find((player) => player.id === winner?.id);
+    const { gameId } = room;
+    const notify = (reward) => {
+      if (reward && recipient?.socketId) io.to(recipient.socketId).emit("account:reward", { ...reward, gameId });
+    };
+    accounts.record(...result).then(notify, () => {
+      setTimeout(() => accounts.record(...result).then(notify, () => {
         console.error("Leaderboard result could not be saved");
       }), 500).unref();
     });
@@ -441,7 +449,7 @@ io.on("connection", (socket) => {
   };
 
   socket.on("practice:start", (payload, ack) => {
-    const { id: memberId, nickname } = socket.data.member;
+    const { id: memberId, nickname, marbleSkin } = socket.data.member;
     if (socketRooms.has(socket.id) || rooms.size >= MAX_ROOM_COUNT ||
         !allowRate("create", CREATE_ROOM_RATE_LIMIT)) {
       return emitAck(ack, { ok: false, error: "기록을 저장하는 연습 경기를 시작할 수 없습니다." });
@@ -453,7 +461,7 @@ io.on("connection", (socket) => {
     }
     const id = randomUUID();
     const players = Array.from({ length: 4 }, (_, i) => ({
-      id: i, name: `${nickname} ${i + 1}`, status: "connected", socketId: socket.id,
+      id: i, name: `${nickname} ${i + 1}`, status: "connected", socketId: socket.id, skin: marbleSkin,
     }));
     const room = {
       hostId: 0, maxPlayers: 4, gameId: 0, difficulty, holeCount, players, practiceMemberId: memberId,
@@ -496,6 +504,7 @@ io.on("connection", (socket) => {
       socketId: socket.id,
       name: socket.data.member.nickname,
       memberId: socket.data.member.id,
+      skin: socket.data.member.marbleSkin,
       status: "connected",
       reconnectToken: randomBytes(32).toString("hex"),
     };
@@ -542,7 +551,7 @@ io.on("connection", (socket) => {
     if (!room) return emitError(socket, "방을 찾을 수 없습니다.", ack);
     if (room.status !== "waiting")
       return emitError(socket, "진행 중인 방에는 참여할 수 없습니다.", ack);
-    const { id: memberId, nickname } = socket.data.member;
+    const { id: memberId, nickname, marbleSkin } = socket.data.member;
     if (room.players.some((player) => player.memberId === memberId))
       return emitError(socket, "같은 계정으로 이미 방에 참여했습니다.", ack);
     if (room.players.length >= room.maxPlayers)
@@ -552,6 +561,7 @@ io.on("connection", (socket) => {
       socketId: socket.id,
       name: nickname,
       memberId,
+      skin: marbleSkin,
       status: "connected",
       reconnectToken: randomBytes(32).toString("hex"),
     };
