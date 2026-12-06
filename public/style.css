@@ -413,7 +413,21 @@ body:has(.game-active) { overflow: hidden; overscroll-behavior: none; }
   .ranking-tabs button { padding-inline: 6px; font-size: .875rem; }
 }
 
+.result-best { margin: 0; color: var(--muted); font-weight: 700; }
+.result-best.is-new { color: var(--primary); font-weight: 800; }
 .result-reward { margin: 0; padding: 6px 12px; border-radius: 999px; background: #fff3c4; color: var(--primary); font-weight: 800; }
+@media (max-height: 700px) {
+  .result-overlay { padding: 8px; }
+  .result-actions { gap: 8px; padding: 14px; }
+  .result-hero { gap: 4px; padding: 10px; }
+  .result-avatar { width: 48px; height: 48px; }
+  .result-actions h2 { font-size: 1.25rem; }
+  .result-hero .room-hint, .result-reward, .result-best { font-size: .875rem; }
+  .result-reward { padding: 4px 10px; }
+  .round-ranking h3 { margin: 2px 0; font-size: 1rem; }
+  .result-actions .player-list { margin-top: 0; }
+  .result-actions .player-list li { padding: 7px 12px; }
+}
 .shop-wallet { display: grid; gap: 8px; margin-bottom: 16px; }
 .shop-points { display: flex; justify-content: space-between; align-items: baseline; margin: 0; }
 .shop-points strong { font-size: 1.6rem; color: var(--primary); }

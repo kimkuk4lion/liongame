@@ -7,6 +7,7 @@ import { DEFAULT_HOLES, MAX_HOLES, MIN_HOLES, randomHoles } from "../server/roun
 import { openLoginPage, readAccountSession, showLeaderboard, showProfile } from "./account-ui";
 import { showShop } from "./shop-ui";
 import { findSkin } from "../server/skins.mjs";
+import { recordBestScore } from "./best-score";
 
 export type GameSettings = {
   mode: "practice" | "multi";
@@ -45,10 +46,17 @@ type LobbyRoom = {
   holeCount: number;
 };
 const ROOMS_PER_PAGE = 5;
-const difficultyLabels: Record<Difficulty, string> = { easy: "쉬움", normal: "보통", hard: "어려움" };
-const difficultyOptions = (Object.keys(TURN_SECONDS) as Difficulty[]).map((value) =>
-  `<option value="${value}" ${value === "normal" ? "selected" : ""}>${difficultyLabels[value]} · ${TURN_SECONDS[value]}초</option>`,
-).join("");
+const difficultyLabels: Record<Difficulty, string> = {
+  easy: "쉬움",
+  normal: "보통",
+  hard: "어려움",
+};
+const difficultyOptions = (Object.keys(TURN_SECONDS) as Difficulty[])
+  .map(
+    (value) =>
+      `<option value="${value}" ${value === "normal" ? "selected" : ""}>${difficultyLabels[value]} · ${TURN_SECONDS[value]}초</option>`,
+  )
+  .join("");
 
 const holeOptions = Array.from({ length: MAX_HOLES - MIN_HOLES + 1 }, (_, index) => {
   const count = MIN_HOLES + index;
@@ -80,8 +88,7 @@ type GameStartPayload = {
   state: unknown;
 };
 
-const SERVER_URL =
-  import.meta.env.VITE_SOCKET_URL || location.origin;
+const SERVER_URL = import.meta.env.VITE_SOCKET_URL || location.origin;
 let socket: Socket | undefined;
 let game: PhaserGame | undefined;
 let disposeRound: (() => void) | undefined;
@@ -90,6 +97,7 @@ let screen: "main" | "waiting" | "playing" = "main";
 let roomSession: { roomId: string; playerId: number; token?: string } | undefined;
 let navigationTimer: number | undefined;
 let backgroundSkin: string | null = null;
+let accountName: string | undefined;
 
 function clearNavigationTimer() {
   if (navigationTimer !== undefined) {
@@ -115,7 +123,8 @@ async function showLobby(notice = "") {
   const root = document.getElementById("game-container");
   if (!root) return;
   root.classList.remove("game-active");
-  root.innerHTML = '<main class="lobby"><p class="status" role="status">로그인 상태를 확인 중입니다…</p></main>';
+  root.innerHTML =
+    '<main class="lobby"><p class="status" role="status">로그인 상태를 확인 중입니다…</p></main>';
   const session = await readAccountSession().catch(() => null);
   if (generation !== screenGeneration) return;
   if (!session?.member) {
@@ -123,6 +132,7 @@ async function showLobby(notice = "") {
     return;
   }
   backgroundSkin = session.member.backgroundSkin ?? null;
+  accountName = session.member.nickname;
   root.innerHTML = `
     <main class="lobby">
       <div class="home">
@@ -167,10 +177,14 @@ async function showLobby(notice = "") {
   root.querySelector("#my-page")?.addEventListener("click", () => {
     socket?.disconnect();
     socket = undefined;
-    showProfile(root, () => showLobby(), () => {
-      clearSession();
-      openLoginPage("logout");
-    });
+    showProfile(
+      root,
+      () => showLobby(),
+      () => {
+        clearSession();
+        openLoginPage("logout");
+      },
+    );
   });
   const openLeaderboard = () => {
     socket?.disconnect();
@@ -180,9 +194,14 @@ async function showLobby(notice = "") {
   const openShop = () => {
     socket?.disconnect();
     socket = undefined;
-    showShop(root, () => showLobby(), openLeaderboard, (equipped) => {
-      backgroundSkin = equipped.background;
-    });
+    showShop(
+      root,
+      () => showLobby(),
+      openLeaderboard,
+      (equipped) => {
+        backgroundSkin = equipped.background;
+      },
+    );
   };
   root.querySelector("#leaderboard")?.addEventListener("click", openLeaderboard);
   root.querySelector("#shop")?.addEventListener("click", openShop);
@@ -202,7 +221,9 @@ function showPracticeSetup(root: HTMLElement) {
         <p class="status" role="status"></p>
       </form>
     </div></main>`;
-  root.querySelector<HTMLButtonElement>("#practice-back")!.onclick = () => { void showLobby(); };
+  root.querySelector<HTMLButtonElement>("#practice-back")!.onclick = () => {
+    void showLobby();
+  };
   const form = root.querySelector<HTMLFormElement>("#practice-settings")!;
   const button = form.querySelector("button")!;
   const status = form.querySelector("p")!;
@@ -211,11 +232,21 @@ function showPracticeSetup(root: HTMLElement) {
     if (button.disabled) return;
     const values = new FormData(form);
     button.disabled = true;
-    void startRankedPractice(button, status, String(values.get("difficulty")), Number(values.get("holeCount")));
+    void startRankedPractice(
+      button,
+      status,
+      String(values.get("difficulty")),
+      Number(values.get("holeCount")),
+    );
   };
 }
 
-async function startRankedPractice(button: HTMLButtonElement, status: HTMLElement, difficulty: string, holeCount: number) {
+async function startRankedPractice(
+  button: HTMLButtonElement,
+  status: HTMLElement,
+  difficulty: string,
+  holeCount: number,
+) {
   const current = io(SERVER_URL, { reconnection: false, withCredentials: true, timeout: 4000 });
   socket = current;
   current.on("connect_error", (error) => {
@@ -223,7 +254,9 @@ async function startRankedPractice(button: HTMLButtonElement, status: HTMLElemen
   });
   status.textContent = "순위에 반영되는 연습 경기를 준비 중입니다…";
   try {
-    const result = await current.timeout(5000).emitWithAck("practice:start", { difficulty, holeCount });
+    const result = await current
+      .timeout(5000)
+      .emitWithAck("practice:start", { difficulty, holeCount });
     if (!button.isConnected) {
       current.disconnect();
       return;
@@ -237,20 +270,29 @@ async function startRankedPractice(button: HTMLButtonElement, status: HTMLElemen
       }
     });
     start({
-      mode: "practice", playerCount: round.players.length,
+      mode: "practice",
+      playerCount: round.players.length,
       names: round.players.map((player) => player.name),
       marbleSkins: round.players.map((player) => player.skin ?? null),
       playerIds: round.players.map((player) => player.id),
-      roomId: round.roomId, gameId: round.gameId, playerId: round.playerId,
-      turnId: round.turnId, hostId: round.hostId, difficulty: round.difficulty, holes: round.holes,
-      rematchReady: round.rematchReady, initialState: round.state,
-      serverUrl: SERVER_URL, socket: current,
+      roomId: round.roomId,
+      gameId: round.gameId,
+      playerId: round.playerId,
+      turnId: round.turnId,
+      hostId: round.hostId,
+      difficulty: round.difficulty,
+      holes: round.holes,
+      rematchReady: round.rematchReady,
+      initialState: round.state,
+      serverUrl: SERVER_URL,
+      socket: current,
     });
   } catch (error) {
     current.disconnect();
     if (button.isConnected) {
       button.disabled = false;
-      status.textContent = error instanceof Error ? error.message : "연습 경기를 시작할 수 없습니다.";
+      status.textContent =
+        error instanceof Error ? error.message : "연습 경기를 시작할 수 없습니다.";
     }
   }
 }
@@ -333,7 +375,8 @@ function showMultiplayer(root: HTMLElement) {
     createStatus.textContent = "";
     createDialog.showModal();
   };
-  root.querySelector<HTMLButtonElement>("#cancel-create-room")!.onclick = () => createDialog.close();
+  root.querySelector<HTMLButtonElement>("#cancel-create-room")!.onclick = () =>
+    createDialog.close();
   const roomList = root.querySelector<HTMLUListElement>("#room-list")!;
   const roomListEmpty = root.querySelector<HTMLElement>("#room-list-empty")!;
   const pagination = root.querySelector<HTMLElement>("#room-pagination")!;
@@ -342,13 +385,17 @@ function showMultiplayer(root: HTMLElement) {
   const pageStatus = root.querySelector<HTMLElement>("#room-page-status")!;
   let roomPage = 0;
   const renderRoomList = () => {
-    const focusedRoom = document.activeElement instanceof HTMLButtonElement
-      ? document.activeElement.dataset.roomId : undefined;
+    const focusedRoom =
+      document.activeElement instanceof HTMLButtonElement
+        ? document.activeElement.dataset.roomId
+        : undefined;
     const pageCount = Math.max(1, Math.ceil(publicRooms.size / ROOMS_PER_PAGE));
     roomPage = Math.max(0, Math.min(roomPage, pageCount - 1));
     const firstRoom = roomPage * ROOMS_PER_PAGE;
     // The server sends rooms in creation order and Map updates preserve each room's position.
-    const visibleRooms = Array.from(publicRooms.values()).reverse().slice(firstRoom, firstRoom + ROOMS_PER_PAGE);
+    const visibleRooms = Array.from(publicRooms.values())
+      .reverse()
+      .slice(firstRoom, firstRoom + ROOMS_PER_PAGE);
     const rows = visibleRooms.map((room) => {
       const row = document.createElement("li");
       const details = document.createElement("div");
@@ -372,15 +419,18 @@ function showMultiplayer(root: HTMLElement) {
     });
     roomList.replaceChildren(...rows);
     roomListEmpty.hidden = rows.length > 0;
-    roomListEmpty.textContent = currentSocket.connected ? "대기 중인 방이 없습니다." : "서버에 연결 중입니다…";
+    roomListEmpty.textContent = currentSocket.connected
+      ? "대기 중인 방이 없습니다."
+      : "서버에 연결 중입니다…";
     const pageLabel = `${roomPage + 1} / ${pageCount} 페이지`;
     if (pageStatus.textContent !== pageLabel) pageStatus.textContent = pageLabel;
     pagination.hidden = pageCount <= 1;
     previousPage.disabled = roomPage === 0;
     nextPage.disabled = roomPage >= pageCount - 1;
     if (focusedRoom) {
-      Array.from(roomList.querySelectorAll("button")).find((button) =>
-        button.dataset.roomId === focusedRoom && !button.disabled)?.focus();
+      Array.from(roomList.querySelectorAll("button"))
+        .find((button) => button.dataset.roomId === focusedRoom && !button.disabled)
+        ?.focus();
     }
   };
   previousPage.addEventListener("click", () => {
@@ -500,11 +550,17 @@ function showMultiplayer(root: HTMLElement) {
     if (generation === screenGeneration && screen === "waiting" && !leavingToMain) {
       requestPending = false;
       createButton.disabled = true;
-      root.querySelectorAll<HTMLButtonElement>("#room-ready, #lobby-start-button, #waiting-settings button")
-        .forEach((button) => { button.disabled = true; });
+      root
+        .querySelectorAll<HTMLButtonElement>(
+          "#room-ready, #lobby-start-button, #waiting-settings button",
+        )
+        .forEach((button) => {
+          button.disabled = true;
+        });
       publicRooms.clear();
       renderRoomList();
-      (createDialog.open ? createStatus : status).textContent = "서버 연결이 끊겼습니다. 다시 연결하는 중입니다…";
+      (createDialog.open ? createStatus : status).textContent =
+        "서버 연결이 끊겼습니다. 다시 연결하는 중입니다…";
     }
   });
   const onReconnectAttempt = () => {
@@ -519,11 +575,7 @@ function showMultiplayer(root: HTMLElement) {
     }
     status.textContent = "멀티플레이 서버에 연결할 수 없습니다. 다시 시도하는 중입니다…";
   });
-  const onCreated = (room: {
-    roomId: string;
-    playerId: number;
-    reconnectToken: string;
-  }) => {
+  const onCreated = (room: { roomId: string; playerId: number; reconnectToken: string }) => {
     if (generation !== screenGeneration || leavingToMain) return;
     currentRoomId = room.roomId;
     roomSession = { roomId: room.roomId, playerId: room.playerId, token: room.reconnectToken };
@@ -560,7 +612,14 @@ function showMultiplayer(root: HTMLElement) {
       socket: currentSocket,
       onAbort: () => {
         if (generation === screenGeneration && screen === "playing") {
-          showWaiting(root, currentSocket, currentRoomId, generation, leaveAndReturnToLobby, latestWaitingRoomUpdate);
+          showWaiting(
+            root,
+            currentSocket,
+            currentRoomId,
+            generation,
+            leaveAndReturnToLobby,
+            latestWaitingRoomUpdate,
+          );
         }
       },
       onExit: leaveAndReturnToLobby,
@@ -599,7 +658,12 @@ function showMultiplayer(root: HTMLElement) {
     createStatus.textContent = "방을 만드는 중입니다…";
     currentSocket.emit(
       "room:create",
-      { title, maxPlayers: Number(form.get("count")), difficulty: form.get("difficulty"), holeCount: Number(form.get("holeCount")) },
+      {
+        title,
+        maxPlayers: Number(form.get("count")),
+        difficulty: form.get("difficulty"),
+        holeCount: Number(form.get("holeCount")),
+      },
       (result: { ok: boolean; error?: string; playerId?: number; reconnectToken?: string }) => {
         if (!result?.ok) onError(result?.error || "방 생성에 실패했습니다.");
       },
@@ -685,9 +749,13 @@ function renderWaitingRoom(
     const name = document.createElement("strong");
     name.textContent = player.name;
     const badge = document.createElement("span");
-    badge.textContent = !player.connected ? "연결 끊김"
-      : player.isHost ? "방장"
-        : player.ready ? "준비 완료" : "준비 중";
+    badge.textContent = !player.connected
+      ? "연결 끊김"
+      : player.isHost
+        ? "방장"
+        : player.ready
+          ? "준비 완료"
+          : "준비 중";
     row.append(avatar, name, badge);
     return row;
   });
@@ -706,7 +774,9 @@ function renderWaitingRoom(
   const isHost = me?.isHost;
   const isFull = room.count >= room.maxPlayers;
   const allReady = room.players?.every((player) => player.connected && player.ready);
-  const unready = room.players?.filter((player) => !player.isHost && (!player.connected || !player.ready)).length ?? 0;
+  const unready =
+    room.players?.filter((player) => !player.isHost && (!player.connected || !player.ready))
+      .length ?? 0;
   const waiting = room.status === "waiting";
   const settingsForm = root.querySelector<HTMLFormElement>("#waiting-settings")!;
   const settingsPanel = root.querySelector<HTMLDetailsElement>("#waiting-settings-panel")!;
@@ -724,8 +794,11 @@ function renderWaitingRoom(
   }
   const updateSettingsControls = () => {
     const pending = settingsForm.dataset.pending === "true";
-    const changed = Boolean(isHost && waiting &&
-      (difficultyInput.value !== savedDifficulty || holeInput.value !== savedHoleCount));
+    const changed = Boolean(
+      isHost &&
+      waiting &&
+      (difficultyInput.value !== savedDifficulty || holeInput.value !== savedHoleCount),
+    );
     root.querySelector<HTMLElement>("#waiting-unsaved")!.hidden = !changed;
     saveSettings.disabled = !socket.connected || pending || !changed;
     difficultyInput.disabled = holeInput.disabled = !socket.connected || pending;
@@ -741,7 +814,9 @@ function renderWaitingRoom(
     let message: string | undefined;
     try {
       const result = await socket.timeout(3000).emitWithAck("room:settings", {
-        roomId: room.roomId, difficulty: difficultyInput.value, holeCount: Number(holeInput.value),
+        roomId: room.roomId,
+        difficulty: difficultyInput.value,
+        holeCount: Number(holeInput.value),
       });
       if (!result?.ok) throw new Error(result?.error || "경기 설정을 저장하지 못했습니다.");
       updated = result.room;
@@ -753,8 +828,7 @@ function renderWaitingRoom(
         if (updated) {
           settingsPanel.open = false;
           renderWaitingRoom(root, socket, updated, status);
-        }
-        else updateSettingsControls();
+        } else updateSettingsControls();
         if (message) status.textContent = message;
       }
     }
@@ -767,7 +841,9 @@ function renderWaitingRoom(
     if (readyButton.disabled || !me) return;
     readyButton.disabled = true;
     try {
-      const result = await socket.timeout(3000).emitWithAck("room:ready", { roomId: room.roomId, ready: !me.ready });
+      const result = await socket
+        .timeout(3000)
+        .emitWithAck("room:ready", { roomId: room.roomId, ready: !me.ready });
       if (!result?.ok) status.textContent = result?.error || "준비 상태를 변경하지 못했습니다.";
     } catch {
       status.textContent = "준비 상태를 변경하지 못했습니다. 다시 시도해 주세요.";
@@ -776,12 +852,19 @@ function renderWaitingRoom(
     }
   };
   button.hidden = !isHost || !waiting;
-  button.textContent = !isFull ? `${room.maxPlayers - room.count}명 입장 대기 중`
-    : !allReady ? `${unready}명 준비 대기 중` : "게임 시작";
+  button.textContent = !isFull
+    ? `${room.maxPlayers - room.count}명 입장 대기 중`
+    : !allReady
+      ? `${unready}명 준비 대기 중`
+      : "게임 시작";
   updateSettingsControls();
-  root.querySelector("#waiting-next")!.textContent = isHost ? ""
-    : !me?.ready ? "준비를 누르면 방장에게 준비 상태가 표시됩니다."
-      : allReady && isFull ? "방장이 곧 경기를 시작할 수 있습니다." : "다른 참가자를 기다리는 중입니다.";
+  root.querySelector("#waiting-next")!.textContent = isHost
+    ? ""
+    : !me?.ready
+      ? "준비를 누르면 방장에게 준비 상태가 표시됩니다."
+      : allReady && isFull
+        ? "방장이 곧 경기를 시작할 수 있습니다."
+        : "다른 참가자를 기다리는 중입니다.";
   status.textContent = "";
   button.onclick = () => {
     if (button.disabled) return;
@@ -905,7 +988,8 @@ type RoundReward = {
 };
 
 function rewardMessage({ mode, earned, points, progress, every }: RoundReward) {
-  if (earned) return `${earned.toLocaleString("ko-KR")} 포인트 획득! 보유 ${points.toLocaleString("ko-KR")}P`;
+  if (earned)
+    return `${earned.toLocaleString("ko-KR")} 포인트 획득! 보유 ${points.toLocaleString("ko-KR")}P`;
   const label = mode === "practice" ? "연습 완료" : "멀티 우승";
   return `${label} ${progress}/${every} · ${every}회 달성 시 500P`;
 }
@@ -936,21 +1020,24 @@ function start(settings: GameSettings, showGuide = true) {
   };
   const onNextRound = (data: GameStartPayload) => {
     if (data.roomId !== settings.roomId || data.gameId < (settings.gameId ?? 0)) return;
-    start({
-      ...settings,
-      gameId: data.gameId,
-      turnId: data.turnId,
-      difficulty: data.difficulty,
-      holes: data.holes,
-      hostId: data.hostId,
-      rematchReady: data.rematchReady,
-      playerId: data.playerId,
-      playerCount: data.players.length,
-      playerIds: data.players.map((player) => player.id),
-      names: data.players.map((player) => player.name),
-      marbleSkins: data.players.map((player) => player.skin ?? null),
-      initialState: data.state,
-    }, data.gameId !== settings.gameId);
+    start(
+      {
+        ...settings,
+        gameId: data.gameId,
+        turnId: data.turnId,
+        difficulty: data.difficulty,
+        holes: data.holes,
+        hostId: data.hostId,
+        rematchReady: data.rematchReady,
+        playerId: data.playerId,
+        playerCount: data.players.length,
+        playerIds: data.players.map((player) => player.id),
+        names: data.players.map((player) => player.name),
+        marbleSkins: data.players.map((player) => player.skin ?? null),
+        initialState: data.state,
+      },
+      data.gameId !== settings.gameId,
+    );
   };
   let rewardText = "";
   let rewardTarget: HTMLElement | undefined;
@@ -984,9 +1071,13 @@ function start(settings: GameSettings, showGuide = true) {
   };
   const menu = document.createElement("details");
   menu.className = "game-menu";
-  menu.innerHTML = '<summary aria-label="경기 메뉴">메뉴</summary><button class="secondary-button" type="button">경기 나가기</button>';
+  menu.innerHTML =
+    '<summary aria-label="경기 메뉴">메뉴</summary><button class="secondary-button" type="button">경기 나가기</button>';
   menu.querySelector("button")!.onclick = () => {
-    if (settings.mode === "practice" || window.confirm("경기에서 나가면 탈락 처리됩니다. 나갈까요?")) {
+    if (
+      settings.mode === "practice" ||
+      window.confirm("경기에서 나가면 탈락 처리됩니다. 나갈까요?")
+    ) {
       leaveRound(onExit);
     }
   };
@@ -1019,18 +1110,34 @@ function start(settings: GameSettings, showGuide = true) {
   const turnStatus = arena.querySelector<HTMLElement>("#arena-turn")!;
   const onHudUpdate = ({ turn, marbles, holes, state, remainingSeconds }: RenderArgs) => {
     const current = marbles.find((marble) => marble.id === turn);
-    const mine = settings.mode === "multi" ? marbles.find((marble) => marble.id === settings.playerId) : current;
-    const leader = marbles.reduce<Marble | undefined>((best, marble) =>
-      !marble.eliminated && (!best || marble.score > best.score) ? marble : best, undefined);
+    const mine =
+      settings.mode === "multi"
+        ? marbles.find((marble) => marble.id === settings.playerId)
+        : current;
+    const leader = marbles.reduce<Marble | undefined>(
+      (best, marble) =>
+        !marble.eliminated && (!best || marble.score > best.score) ? marble : best,
+      undefined,
+    );
     score.textContent = mine ? `${mine.score.toLocaleString("ko-KR")}점` : "—";
-    time.textContent = state === "paused" ? "일시정지" : state === "finished" ? "—" : `${remainingSeconds}초`;
+    time.textContent =
+      state === "paused" ? "일시정지" : state === "finished" ? "—" : `${remainingSeconds}초`;
     time.classList.toggle("time-low", state === "wait_move" && remainingSeconds <= 3);
     leaderName.textContent = leader?.name ?? "—";
     leaderScore.textContent = leader ? `${leader.score.toLocaleString("ko-KR")}점` : "";
-    const progress = current?.lion ? "사자구슬" : current ? `사자 변신까지 ${Math.max(0, holes.length - current.hole)}개` : "";
-    turnStatus.textContent = state === "finished" ? "경기 종료"
-      : state === "paused" ? "재접속을 기다리는 중"
-      : current ? `${settings.mode === "multi" && current.id === settings.playerId ? "내 차례" : `${current.name}님의 차례`} · ${progress}` : "";
+    const progress = current?.lion
+      ? "사자구슬"
+      : current
+        ? `사자 변신까지 ${Math.max(0, holes.length - current.hole)}개`
+        : "";
+    turnStatus.textContent =
+      state === "finished"
+        ? "경기 종료"
+        : state === "paused"
+          ? "재접속을 기다리는 중"
+          : current
+            ? `${settings.mode === "multi" && current.id === settings.playerId ? "내 차례" : `${current.name}님의 차례`} · ${progress}`
+            : "";
   };
   const onFinished = (marbles: Marble[], winner?: Marble) => {
     if (!active) return;
@@ -1044,6 +1151,7 @@ function start(settings: GameSettings, showGuide = true) {
         <h2 id="result-title" tabindex="-1"></h2>
         <p id="result-reason" class="room-hint"></p>
         <p id="result-reward" class="result-reward" role="status" hidden></p>
+        <p id="result-best" class="result-best" hidden></p>
       </header>
       <section class="round-ranking" aria-labelledby="result-rankings-title">
         <h3 id="result-rankings-title">최종 순위</h3>
@@ -1069,19 +1177,45 @@ function start(settings: GameSettings, showGuide = true) {
     rewardTarget.textContent = rewardText;
     rewardTarget.hidden = !rewardText;
     const ranked = marbles.filter((marble) => !marble.eliminated).sort((a, b) => b.score - a.score);
+    if (settings.mode === "practice" && accountName && ranked.length) {
+      const record = recordBestScore(
+        accountName,
+        settings.difficulty ?? "normal",
+        settings.holes?.length ?? DEFAULT_HOLES,
+        ranked[0].score,
+      );
+      const bestTarget = form.querySelector<HTMLElement>("#result-best")!;
+      if (record) {
+        const best = `${record.best.toLocaleString("ko-KR")}점`;
+        bestTarget.textContent = !record.isNew
+          ? `최고 기록 ${best}`
+          : record.previous === undefined
+            ? `첫 기록 ${best}`
+            : `신기록! ${best}`;
+        bestTarget.classList.toggle("is-new", record.isNew && record.previous !== undefined);
+        bestTarget.hidden = false;
+      }
+    }
     resultTitle.textContent = winner ? `${winner.name}님 우승` : "경기 종료";
-    form.querySelector("#result-reason")!.textContent = !winner ? "우승자 없음"
-      : ranked.length === 1 && marbles.length > 1 ? "상대 이탈로 승리"
+    form.querySelector("#result-reason")!.textContent = !winner
+      ? "우승자 없음"
+      : ranked.length === 1 && marbles.length > 1
+        ? "상대 이탈로 승리"
         : ranked.filter((marble) => marble.score === winner.score).length > 1
-          ? "동점 시 참가 순서 우선" : `최고 점수 ${winner.score}점으로 승리`;
-    const entries = [...ranked, ...marbles.filter((marble) => marble.eliminated)].map((marble, index) => {
-      const row = document.createElement("li");
-      row.textContent = marble.eliminated ? `이탈 · ${marble.name}` : `${index + 1}. ${marble.name}`;
-      const score = document.createElement("span");
-      score.textContent = `${marble.score}점`;
-      row.append(score);
-      return row;
-    });
+          ? "동점 시 참가 순서 우선"
+          : `최고 점수 ${winner.score}점으로 승리`;
+    const entries = [...ranked, ...marbles.filter((marble) => marble.eliminated)].map(
+      (marble, index) => {
+        const row = document.createElement("li");
+        row.textContent = marble.eliminated
+          ? `이탈 · ${marble.name}`
+          : `${index + 1}. ${marble.name}`;
+        const score = document.createElement("span");
+        score.textContent = `${marble.score}점`;
+        row.append(score);
+        return row;
+      },
+    );
     form.querySelector("#result-rankings")!.replaceChildren(...entries);
     form.querySelector<HTMLButtonElement>("#result-leave")!.onclick = () => leaveRound(onExit);
     const controls = form.querySelector<HTMLElement>(".result-controls")!;
@@ -1098,8 +1232,11 @@ function start(settings: GameSettings, showGuide = true) {
       rematch.disabled = pending || Boolean(currentSocket && !room.rematchReady);
       status.textContent = !isHost
         ? "방장이 재대결을 시작할 수 있습니다."
-        : pending ? "재대결을 준비 중입니다…"
-          : rematch.disabled ? "참가자가 두 명 이상이고 모두 연결되어야 재대결할 수 있습니다." : "";
+        : pending
+          ? "재대결을 준비 중입니다…"
+          : rematch.disabled
+            ? "참가자가 두 명 이상이고 모두 연결되어야 재대결할 수 있습니다."
+            : "";
     };
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -1124,7 +1261,8 @@ function start(settings: GameSettings, showGuide = true) {
         if (!active) return;
         pending = false;
         updateActions?.();
-        status.textContent = error instanceof Error ? error.message : "재대결을 시작할 수 없습니다.";
+        status.textContent =
+          error instanceof Error ? error.message : "재대결을 시작할 수 없습니다.";
       }
     });
     updateActions();
@@ -1139,7 +1277,9 @@ function start(settings: GameSettings, showGuide = true) {
     ...settings,
     backgroundSkin,
     onHudUpdate,
-    onHudNotice: (message) => { turnStatus.textContent = message; },
+    onHudNotice: (message) => {
+      turnStatus.textContent = message;
+    },
     onFinished,
     onReady: () => {
       if (!active || !showGuide) return;
