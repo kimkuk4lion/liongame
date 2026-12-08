@@ -2,7 +2,7 @@ export type Session = {
   loginEnabled: boolean;
   member: { nickname: string; backgroundSkin?: string | null; marbleSkin?: string | null } | null;
 };
-type Mode = "practice" | "multi";
+type Mode = "single" | "multi";
 type Entry = { rank: number; nickname: string; value: number };
 
 export async function api<T>(path: string, options?: RequestInit): Promise<T> {
@@ -98,7 +98,7 @@ export function showLeaderboard(root: HTMLElement, onBack: () => void, onShop?: 
         <h1>순위표</h1>
         <section class="panel" aria-label="게임 순위">
           <div class="ranking-tabs" aria-label="순위 분류">
-            <button id="ranking-practice" type="button" aria-pressed="true">연습 최고 점수</button>
+            <button id="ranking-single" type="button" aria-pressed="true">싱글 최고 점수</button>
             <button id="ranking-multi" type="button" aria-pressed="false">멀티 승리 횟수</button>
           </div>
           <p class="status" role="status" id="ranking-status"></p>
@@ -116,7 +116,7 @@ export function showLeaderboard(root: HTMLElement, onBack: () => void, onShop?: 
       </div>
     </main>`;
   const back = root.querySelector<HTMLButtonElement>("#ranking-back")!;
-  const practice = root.querySelector<HTMLButtonElement>("#ranking-practice")!;
+  const single = root.querySelector<HTMLButtonElement>("#ranking-single")!;
   const multi = root.querySelector<HTMLButtonElement>("#ranking-multi")!;
   const status = root.querySelector<HTMLElement>("#ranking-status")!;
   const metric = root.querySelector<HTMLElement>("#ranking-metric")!;
@@ -125,7 +125,7 @@ export function showLeaderboard(root: HTMLElement, onBack: () => void, onShop?: 
   let request = 0;
   async function load(mode: Mode) {
     const currentRequest = ++request;
-    practice.setAttribute("aria-pressed", String(mode === "practice"));
+    single.setAttribute("aria-pressed", String(mode === "single"));
     multi.setAttribute("aria-pressed", String(mode === "multi"));
     status.textContent = "순위를 불러오는 중입니다…";
     table.hidden = true;
@@ -133,9 +133,9 @@ export function showLeaderboard(root: HTMLElement, onBack: () => void, onShop?: 
     try {
       const { entries } = await api<{ entries: Entry[] }>(`/api/leaderboard?mode=${mode}`);
       if (!back.isConnected || currentRequest !== request) return;
-      metric.textContent = mode === "practice" ? "최고 점수" : "승리 횟수";
+      metric.textContent = mode === "single" ? "최고 점수" : "승리 횟수";
       const [leaders, others] = [entries.slice(0, 3), entries.slice(3, 10)];
-      const unit = mode === "practice" ? "점" : "승";
+      const unit = mode === "single" ? "점" : "승";
       podium.replaceChildren(...leaders.map(({ rank, nickname, value }) => {
         const item = document.createElement("li");
         item.className = `podium-place podium-place-${rank}`;
@@ -169,7 +169,7 @@ export function showLeaderboard(root: HTMLElement, onBack: () => void, onShop?: 
   const shop = root.querySelector<HTMLButtonElement>("#ranking-shop")!;
   if (onShop) shop.onclick = onShop;
   else shop.hidden = true;
-  practice.onclick = () => void load("practice");
+  single.onclick = () => void load("single");
   multi.onclick = () => void load("multi");
-  void load("practice");
+  void load("single");
 }

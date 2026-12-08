@@ -2,6 +2,7 @@ import { createServer } from "node:http";
 import { randomBytes, randomUUID } from "node:crypto";
 import { Server } from "socket.io";
 import { createAccounts } from "./accounts.mjs";
+import { chooseAiShot } from "./ai-opponent.mjs";
 import { firstShotContact } from "./shot-contact.mjs";
 import { DEFAULT_HOLES, randomHoles, validHoleCount } from "./round-layout.mjs";
 
@@ -47,8 +48,8 @@ const roomIdOf = (value) => {
   const roomId = typeof value === "string" ? value.trim() : "";
   return /^\d{4}$/.test(roomId) ? roomId : "";
 };
-const gameRoomIdOf = (value, socket) => socket.data.practiceRoom === value
-  ? socket.data.practiceRoom : roomIdOf(value);
+const gameRoomIdOf = (value, socket) => socket.data.soloRoom === value
+  ? socket.data.soloRoom : roomIdOf(value);
 const finiteCoordinate = (value, min, max) =>
   Number.isFinite(value) && value >= min && value <= max;
 const validRequestId = (value) =>
@@ -94,6 +95,7 @@ function gameStartData(roomId, room, player) {
     deadline: room.deadline,
     hostId: room.hostId,
     difficulty: room.difficulty,
+    aiDifficulty: room.aiDifficulty,
     holes: room.state.holes,
     rematchReady: canRematch(room),
     players: room.state.marbles.map(({ id, name, skin }) => ({ id, name, skin })),
@@ -105,7 +107,7 @@ function startRound(roomId, room) {
   if (room.status === "waiting") io.to(publicLobby).emit("lobby:room", { roomId });
   resetGameState(room);
   room.status = "playing";
-  for (const player of room.practiceMemberId ? room.players.slice(0, 1) : room.players) {
+  for (const player of room.soloMemberId ? room.players.slice(0, 1) : room.players) {
     io.to(player.socketId).emit("game:start", gameStartData(roomId, room, player));
   }
 }
@@ -180,6 +182,7 @@ function resetGameState(room) {
   room.paused = false;
   room.pausedRemainingMs = 0;
   room.lastRequestId = "";
+  room.aiMovesAt = undefined;
   room.state = {
     winnerId: undefined,
     holes: randomHoles(room.holeCount),
@@ -208,9 +211,78 @@ function advanceTurn(roomId, room) {
   }
   room.turnPlayerId = next;
   room.turnId += 1;
+  room.aiMovesAt = room.soloMode === "single" && next === 1 ? Date.now() + 1700 : undefined;
   room.deadline = Date.now() + TURN_LIMITS[room.difficulty];
   room.version += 1;
   broadcastState(roomId, room);
+}
+
+function applyShot(id, room, current, x, y, distance, requestId) {
+  room.moving = true;
+  const startX = current.x;
+  const startY = current.y;
+  const holes = room.state.holes;
+  const contact = firstShotContact(current, { x, y }, room.state.marbles, holes[current.hole]);
+  current.x = x;
+  current.y = y;
+  current.inHole = false;
+  const force = Math.min(100, distance / 2);
+  const shotDx = x - startX;
+  const shotDy = y - startY;
+  const shotDistance = Math.hypot(shotDx, shotDy) || 1;
+  if (contact?.kind === "marble") {
+    current.x = contact.x;
+    current.y = contact.y;
+    const other = contact.target;
+    if (current.lion) {
+      other.alive = false;
+      current.score += 2;
+      io.to(id).emit("game:lion-hit", { gameId: room.gameId, x: other.x, y: other.y });
+      io.to(id).emit("game:impact", { gameId: room.gameId, kind: "lion-hit", x: other.x, y: other.y, score: 2 });
+    } else if (other.lion) {
+      current.alive = false;
+      io.to(id).emit("game:impact", { gameId: room.gameId, kind: "collision", x: other.x, y: other.y, score: 0 });
+    } else {
+      current.score += 1;
+      io.to(id).emit("game:impact", { gameId: room.gameId, kind: "collision", x: other.x, y: other.y, score: 1 });
+      other.inHole = false;
+      const hitX = other.x - contact.x;
+      const hitY = other.y - contact.y;
+      const hitDistance = Math.hypot(hitX, hitY);
+      const directionX = hitDistance > 0 ? hitX / hitDistance : shotDx / shotDistance;
+      const directionY = hitDistance > 0 ? hitY / hitDistance : shotDy / shotDistance;
+      const pushDistance = PUSH_DISTANCE_BASE + force * PUSH_DISTANCE_PER_FORCE;
+      other.x = clamp(
+        other.x + directionX * pushDistance,
+        MIN_COORDINATE,
+        WIDTH - MIN_COORDINATE,
+      );
+      other.y = clamp(
+        other.y + directionY * pushDistance,
+        MIN_COORDINATE,
+        HEIGHT - MIN_COORDINATE,
+      );
+    }
+  } else if (contact?.kind === "hole" && current.alive) {
+    current.score += 2;
+    current.x = contact.target.x;
+    current.y = contact.target.y;
+    current.hole += 1;
+    current.inHole = current.hole < holes.length;
+    current.lion = current.hole >= holes.length;
+    io.to(id).emit("game:impact", {
+      gameId: room.gameId, kind: current.lion ? "transform" : "hole", x: current.x, y: current.y, score: 2,
+    });
+  }
+  room.version += 1;
+  room.moving = false;
+  const alive = room.state.marbles.filter((marble) => marble.alive);
+  if (alive.length <= 1) {
+    finishGame(id, room);
+  } else if (room.status === "playing") {
+    advanceTurn(id, room);
+  }
+  broadcastState(id, room, requestId);
 }
 
 function finishGame(roomId, room) {
@@ -219,15 +291,16 @@ function finishGame(roomId, room) {
   room.paused = false;
   room.moving = false;
   room.state.winnerId = room.state.marbles
-    .filter((marble) => !marble.eliminated)
+    .filter((marble) => !marble.eliminated && (room.soloMode !== "single" || marble.alive))
     .sort((a, b) => b.score - a.score)[0]?.id;
   room.deadline = 0;
   const winner = room.state.marbles.find((marble) => marble.id === room.state.winnerId);
   const winnerAccount = room.players.find((player) => player.id === winner?.id)?.memberId;
-  const memberId = room.practiceMemberId ?? winnerAccount;
+  const memberId = room.soloMemberId ?? winnerAccount;
   if (memberId) {
-    const result = [room.roundId, memberId, room.practiceMemberId ? "practice" : "multi", winner?.score ?? 0];
-    const recipient = room.practiceMemberId
+    const score = room.soloMode === "single" ? room.state.marbles[0].score : winner?.score ?? 0;
+    const result = [room.roundId, memberId, room.soloMode ?? "multi", score];
+    const recipient = room.soloMemberId
       ? room.players[0]
       : room.players.find((player) => player.id === winner?.id);
     const { gameId } = room;
@@ -342,8 +415,8 @@ function pauseForDisconnect(roomId, room, player) {
 }
 
 function markDisconnected(socket, requestedRoom) {
-  if (socket.data.practiceRoom) {
-    rooms.delete(socket.data.practiceRoom);
+  if (socket.data.soloRoom) {
+    rooms.delete(socket.data.soloRoom);
     socketRooms.delete(socket.id);
     return;
   }
@@ -376,11 +449,11 @@ function markDisconnected(socket, requestedRoom) {
 }
 
 function leaveRoom(socket, requestedRoom) {
-  if (socket.data.practiceRoom === requestedRoom && requestedRoom) {
+  if (socket.data.soloRoom === requestedRoom && requestedRoom) {
     rooms.delete(requestedRoom);
     socketRooms.delete(socket.id);
     socket.leave(requestedRoom);
-    delete socket.data.practiceRoom;
+    delete socket.data.soloRoom;
     return;
   }
   const id = roomIdOf(requestedRoom || socketRooms.get(socket.id));
@@ -406,8 +479,19 @@ function leaveRoom(socket, requestedRoom) {
 
 setInterval(() => {
   for (const [roomId, room] of rooms) {
-    if (room.status === "playing" && !room.paused && !room.moving && Date.now() > room.deadline)
+    if (room.status !== "playing" || room.paused || room.moving) continue;
+    const now = Date.now();
+    if (now > room.deadline) {
       advanceTurn(roomId, room);
+    } else if (room.aiMovesAt !== undefined && now >= room.aiMovesAt) {
+      room.aiMovesAt = undefined;
+      const [opponent, ai] = room.state.marbles;
+      const shot = chooseAiShot(ai, opponent, room.state.holes, room.aiDifficulty, {
+        width: WIDTH, height: HEIGHT, pushBase: PUSH_DISTANCE_BASE, pushPerForce: PUSH_DISTANCE_PER_FORCE,
+      });
+      if (shot) applyShot(roomId, room, ai, shot.x, shot.y, Math.hypot(shot.x - ai.x, shot.y - ai.y));
+      else advanceTurn(roomId, room);
+    }
   }
 }, 250);
 
@@ -448,11 +532,12 @@ io.on("connection", (socket) => {
     return true;
   };
 
-  socket.on("practice:start", (payload, ack) => {
+  const startSolo = (mode, payload, ack) => {
+    const single = mode === "single";
     const { id: memberId, nickname, marbleSkin } = socket.data.member;
     if (socketRooms.has(socket.id) || rooms.size >= MAX_ROOM_COUNT ||
         !allowRate("create", CREATE_ROOM_RATE_LIMIT)) {
-      return emitAck(ack, { ok: false, error: "기록을 저장하는 연습 경기를 시작할 수 없습니다." });
+      return emitAck(ack, { ok: false, error: "경기를 시작할 수 없습니다." });
     }
     const difficulty = payload?.difficulty ?? "normal";
     const holeCount = payload?.holeCount ?? DEFAULT_HOLES;
@@ -460,19 +545,25 @@ io.on("connection", (socket) => {
       return emitAck(ack, { ok: false, error: "난이도와 구멍 개수를 확인해 주세요." });
     }
     const id = randomUUID();
-    const players = Array.from({ length: 4 }, (_, i) => ({
+    const players = single ? [
+      { id: 0, name: nickname, status: "connected", socketId: socket.id, skin: marbleSkin },
+      { id: 1, name: "AI", status: "connected" },
+    ] : Array.from({ length: 4 }, (_, i) => ({
       id: i, name: `${nickname} ${i + 1}`, status: "connected", socketId: socket.id, skin: marbleSkin,
     }));
     const room = {
-      hostId: 0, maxPlayers: 4, gameId: 0, difficulty, holeCount, players, practiceMemberId: memberId,
+      hostId: 0, maxPlayers: players.length, gameId: 0, difficulty: single ? "normal" : difficulty,
+      aiDifficulty: single ? difficulty : undefined, holeCount, players, soloMemberId: memberId, soloMode: mode,
     };
     rooms.set(id, room);
     socketRooms.set(socket.id, id);
-    socket.data.practiceRoom = id;
+    socket.data.soloRoom = id;
     socket.join(id);
     startRound(id, room);
     emitAck(ack, { ok: true, round: gameStartData(id, room, players[0]) });
-  });
+  };
+  socket.on("practice:start", (payload, ack) => startSolo("practice", payload, ack));
+  socket.on("single:start", (payload, ack) => startSolo("single", payload, ack));
 
   socket.on("room:create", (payload, ack) => {
     if (!allowRate("create", CREATE_ROOM_RATE_LIMIT))
@@ -684,7 +775,8 @@ io.on("connection", (socket) => {
     if (!room || !player || player.id !== room.hostId || payload?.gameId !== room.gameId || !canRematch(room))
       return emitAck(ack, { ok: false, error: "모든 참가자가 연결되어 있고 두 명 이상일 때 방장이 재대결할 수 있습니다." });
     room.players = room.players.filter((candidate) => candidate.status === "connected");
-    room.difficulty = difficulty;
+    if (room.soloMode === "single") room.aiDifficulty = difficulty;
+    else room.difficulty = difficulty;
     room.holeCount = holeCount;
     startRound(id, room);
     emitAck(ack, { ok: true });
@@ -701,7 +793,7 @@ io.on("connection", (socket) => {
     const id = gameRoomIdOf(payload?.roomId, socket);
     const room = rooms.get(id);
     const player = room?.players.find((candidate) => candidate.socketId === socket.id &&
-      (!room.practiceMemberId || candidate.id === room.turnPlayerId));
+      (!room.soloMemberId || candidate.id === room.turnPlayerId));
     const x = payload?.x;
     const y = payload?.y;
     const requestId = validRequestId(payload?.requestId) ? payload.requestId : "";
@@ -733,71 +825,7 @@ io.on("connection", (socket) => {
       return emitError(socket, "유효하지 않거나 만료된 턴 입력입니다.", ack);
     }
     room.lastRequestId = requestId;
-    room.moving = true;
-    const startX = current.x;
-    const startY = current.y;
-    const holes = room.state.holes;
-    const contact = firstShotContact(current, { x, y }, room.state.marbles, holes[current.hole]);
-    current.x = x;
-    current.y = y;
-    current.inHole = false;
-    const force = Math.min(100, distance / 2);
-    const shotDx = x - startX;
-    const shotDy = y - startY;
-    const shotDistance = Math.hypot(shotDx, shotDy) || 1;
-    if (contact?.kind === "marble") {
-      current.x = contact.x;
-      current.y = contact.y;
-      const other = contact.target;
-      if (current.lion) {
-        other.alive = false;
-        current.score += 2;
-        io.to(id).emit("game:lion-hit", { gameId: room.gameId, x: other.x, y: other.y });
-        io.to(id).emit("game:impact", { gameId: room.gameId, kind: "lion-hit", x: other.x, y: other.y, score: 2 });
-      } else if (other.lion) {
-        current.alive = false;
-        io.to(id).emit("game:impact", { gameId: room.gameId, kind: "collision", x: other.x, y: other.y, score: 0 });
-      } else {
-        current.score += 1;
-        io.to(id).emit("game:impact", { gameId: room.gameId, kind: "collision", x: other.x, y: other.y, score: 1 });
-        other.inHole = false;
-        const hitX = other.x - contact.x;
-        const hitY = other.y - contact.y;
-        const hitDistance = Math.hypot(hitX, hitY);
-        const directionX = hitDistance > 0 ? hitX / hitDistance : shotDx / shotDistance;
-        const directionY = hitDistance > 0 ? hitY / hitDistance : shotDy / shotDistance;
-        const pushDistance = PUSH_DISTANCE_BASE + force * PUSH_DISTANCE_PER_FORCE;
-        other.x = clamp(
-          other.x + directionX * pushDistance,
-          MIN_COORDINATE,
-          WIDTH - MIN_COORDINATE,
-        );
-        other.y = clamp(
-          other.y + directionY * pushDistance,
-          MIN_COORDINATE,
-          HEIGHT - MIN_COORDINATE,
-        );
-      }
-    } else if (contact?.kind === "hole" && current.alive) {
-      current.score += 2;
-      current.x = contact.target.x;
-      current.y = contact.target.y;
-      current.hole += 1;
-      current.inHole = current.hole < holes.length;
-      current.lion = current.hole >= holes.length;
-      io.to(id).emit("game:impact", {
-        gameId: room.gameId, kind: current.lion ? "transform" : "hole", x: current.x, y: current.y, score: 2,
-      });
-    }
-    room.version += 1;
-    room.moving = false;
-    const alive = room.state.marbles.filter((marble) => marble.alive);
-    if (alive.length <= 1) {
-      finishGame(id, room);
-    } else if (room.status === "playing") {
-      advanceTurn(id, room);
-    }
-    broadcastState(id, room, requestId);
+    applyShot(id, room, current, x, y, distance, requestId);
     emitAck(ack, { ok: true, version: room.version, requestId });
   });
 

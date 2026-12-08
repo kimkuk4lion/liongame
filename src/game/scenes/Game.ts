@@ -6,7 +6,6 @@ import type { GameSettings } from "../../main";
 import { Marble, RenderArgs, ShotImpact, System } from "../../system";
 import { showImpact } from "../impact-effects";
 import { drawBackgroundSkin, marbleSkinTexture } from "../skin-art";
-import { chooseAiShot } from "../ai-opponent";
 
 const MIN_PULL_DISTANCE = 6;
 const MIN_SHOT_DISTANCE = 8;
@@ -85,42 +84,18 @@ export class Game extends Scene {
       this.settings.playerIds ??
       Array.from({ length: this.settings.playerCount }, (_, index) => index);
     let pendingShot: string | undefined;
-    const aiId = this.settings.mode === "single"
-      ? playerIds.find((id) => id !== this.settings.playerId)
-      : undefined;
-    let aiTimer: Phaser.Time.TimerEvent | undefined;
-    const syncAiTurn = (state: RenderArgs) => {
-      if (state.turn !== aiId || state.state !== "wait_move" || !state.remainingSeconds) {
-        aiTimer?.remove();
-        aiTimer = undefined;
-        return;
-      }
-      aiTimer ??= this.time.delayedCall(550, () => {
-        aiTimer = undefined;
-        const snapshot = system.getSnapshot();
-        if (snapshot.turn !== aiId || snapshot.state !== "wait_move" || !snapshot.remainingSeconds) return;
-        const ai = snapshot.marbles.find((marble) => marble.id === aiId && marble.alive);
-        const opponent = snapshot.marbles.find((marble) => marble.id !== aiId && marble.alive);
-        if (!ai || !opponent) return;
-        const shot = chooseAiShot(ai, opponent, snapshot.holes, this.settings.aiDifficulty ?? "normal");
-        if (shot) system.moveMarble(shot.x, shot.y, ai.id);
-      });
-    };
-    this.cleanup.push(() => aiTimer?.remove());
     const system = new System(
       playerIds,
       (args) => {
         if (this.aim && (args.turn !== this.aim.turn || args.state !== "wait_move" || args.remainingSeconds === 0))
           this.cancelAim(trajectory);
         this.render(args, marbleImages, labels, lionBadges, skinRings, hud);
-        syncAiTurn(args);
       },
       this.settings.names,
       Boolean(this.settings.socket),
       (impact) => showImpact(this, impact),
       TURN_SECONDS[this.settings.difficulty ?? "normal"],
       this.settings.holes,
-      this.settings.mode === "single",
     );
     this.system = system;
     if (this.settings.socket && this.settings.initialState) {

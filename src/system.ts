@@ -81,7 +81,6 @@ export class System {
     private readonly onImpact?: (impact: ShotImpact) => void,
     private readonly turnSeconds: number = TURN_SECONDS.normal,
     private readonly holes: readonly Hole[] = HOLES,
-    private readonly lastMarbleWins = false,
   ) {
     this.remainingSeconds = this.lastRenderedSeconds = turnSeconds;
     this.marbles = playerIds.map((id, i) => ({
@@ -416,9 +415,7 @@ export class System {
     const alive = this.marbles.filter((marble) => marble.alive);
     const aliveLions = alive.filter((marble) => marble.lion);
     if (alive.length <= 1 || (aliveLions.length === 1 && alive.every((marble) => marble.lion))) {
-      this.winner = this.lastMarbleWins && alive.length === 1
-        ? alive[0]
-        : [...this.marbles].sort((a, b) => b.score - a.score)[0];
+      this.winner = [...this.marbles].sort((a, b) => b.score - a.score)[0];
       this.state = "finished";
     }
   }

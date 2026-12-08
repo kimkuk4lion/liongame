@@ -16,6 +16,7 @@ model Member {
   nickname       String
   points         Int            @default(0)
   practiceGames  Int            @default(0) @map("practice_games")
+  singleGames    Int            @default(0) @map("single_games")
   multiWins      Int            @default(0) @map("multi_wins")
   backgroundSkin String?        @map("background_skin")
   marbleSkin     String?        @map("marble_skin")
