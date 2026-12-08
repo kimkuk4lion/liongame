@@ -38,7 +38,6 @@ export class Game extends Scene {
     this.load.setPath("assets");
     this.load.image("marble_red", "marble_red.png");
     this.load.image("marble_green", "marble_green.png");
-    this.load.image("hole", "hole.png");
     this.load.image("cursor", "cursor.png");
   }
 
@@ -55,6 +54,15 @@ export class Game extends Scene {
 
   create() {
     drawBackgroundSkin(this, this.settings.backgroundSkin);
+    const edges = this.add.graphics().setDepth(-5);
+    edges.lineStyle(20, 0x58351d, 0.10).strokeRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+    edges.lineStyle(7, 0x58351d, 0.16).strokeRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+    edges.fillStyle(0x58351d, 0.20);
+    for (let y = 24; y < GAME_HEIGHT - 12; y += 16) {
+      const inset = 4 + (y % 11);
+      edges.fillCircle(inset, y, 1 + (y % 3) / 2);
+      edges.fillCircle(GAME_WIDTH - inset, y + 5, 1 + (y % 4) / 2);
+    }
     const marbleImages: Phaser.GameObjects.Image[] = [];
     const skinRings: Phaser.GameObjects.Arc[] = [];
     const labels: Phaser.GameObjects.Text[] = [];
@@ -71,28 +79,6 @@ export class Game extends Scene {
       strokeThickness: 3,
     }).setOrigin(0.5).setDepth(3);
     const hud = { activeRing, goalRing, goalNumber };
-    const powerText = this.add
-      .text(GAME_WIDTH / 2, GAME_HEIGHT - 8, "", {
-        color: "#fffaf5",
-        fontSize: 22,
-        backgroundColor: "#574239",
-        padding: { x: 10, y: 7 },
-        align: "center",
-        wordWrap: { width: 470, useAdvancedWrap: true },
-      })
-      .setOrigin(0.5, 1)
-      .setDepth(10)
-      .setVisible(false);
-    const aimLine = this.add
-      .line(0, 0, 0, 0, 0, 0x116a5f, 0.85)
-      .setDepth(4)
-      .setLineWidth(6, 1)
-      .setVisible(false);
-    const pullLine = this.add
-      .line(0, 0, 0, 0, 0, 0x9c3f00, 0.85)
-      .setDepth(4)
-      .setLineWidth(4, 1)
-      .setVisible(false);
     const trajectory = this.add.graphics().setDepth(4).setVisible(false);
     const playerIds =
       this.settings.playerIds ??
@@ -102,7 +88,7 @@ export class Game extends Scene {
       playerIds,
       (args) => {
         if (this.aim && (args.turn !== this.aim.turn || args.state !== "wait_move" || args.remainingSeconds === 0))
-          this.cancelAim(aimLine, pullLine, trajectory, powerText);
+          this.cancelAim(trajectory);
         this.render(args, marbleImages, labels, lionBadges, skinRings, hud);
       },
       this.settings.names,
@@ -123,7 +109,7 @@ export class Game extends Scene {
       this.latestVersion = state.version;
       this.settings.turnId = state.turnId;
       pendingShot = undefined;
-      this.cancelAim(aimLine, pullLine, trajectory, powerText);
+      this.cancelAim(trajectory);
       system.applyServerState(state);
     };
     if (this.settings.socket) {
@@ -144,7 +130,7 @@ export class Game extends Scene {
       this.cleanup.push(() => this.socket?.off("game:error", onError));
       const onTurn = (turn: { playerId: number; turnId: number; deadline: number }) => {
         this.settings.turnId = turn.turnId;
-        this.cancelAim(aimLine, pullLine, trajectory, powerText);
+        this.cancelAim(trajectory);
         system.syncTurn(turn.playerId, Math.max(0, turn.deadline - Date.now()));
       };
       this.socket.on("game:turn", onTurn);
@@ -154,7 +140,7 @@ export class Game extends Scene {
         this.settings.onHudNotice?.(
           `${player?.name ?? `플레이어 ${data.playerId + 1}`}의 연결이 끊겼습니다. 재접속을 기다리는 중입니다. (30초)`,
         );
-        this.cancelAim(aimLine, pullLine, trajectory, powerText);
+        this.cancelAim(trajectory);
       };
       const onReconnected = (data: { playerId: number }) => {
         const player = system.getSnapshot().marbles.find((marble) => marble.id === data.playerId);
@@ -171,7 +157,7 @@ export class Game extends Scene {
         this.settings.onHudNotice?.(`${player?.name ?? `플레이어 ${data.playerId + 1}`}가 ${reasonText}`);
       };
       const onPaused = () => {
-        this.cancelAim(aimLine, pullLine, trajectory, powerText);
+        this.cancelAim(trajectory);
         this.settings.onHudNotice?.("연결이 끊긴 플레이어를 기다리는 중입니다. 게임이 일시정지되었습니다.");
       };
       const onResumed = () =>
@@ -192,7 +178,7 @@ export class Game extends Scene {
         if (this.aborted) return;
         this.aborted = true;
         this.settings.onHudNotice?.(data.message);
-        this.cancelAim(aimLine, pullLine, trajectory, powerText);
+        this.cancelAim(trajectory);
         this.abortTimer = window.setTimeout(() => this.settings.onAbort?.(), 800);
       };
       this.socket.on("game:aborted", onAborted);
@@ -211,40 +197,37 @@ export class Game extends Scene {
         : undefined;
       const end = contact?.kind === "hole" ? contact.target : contact ?? { x, y };
       const distance = Math.hypot(end.x - current.x, end.y - current.y);
-      const collisionLabel = contact?.kind === "marble" ? `\n예상 첫 충돌  ${contact.target.name}`
-        : contact?.kind === "hole" ? `\n예상 첫 충돌  ${contact.target.id + 1}번 구멍` : "";
-      powerText
-        .setText(`힘 ${Math.round(travel / 2)}%  ·  당김 ${Math.round(pulled)}px  ·  이동 ${Math.round(distance)}px${collisionLabel}`)
-        .setVisible(true);
+      const collisionLabel = contact?.kind === "marble" ? `예상 충돌 · ${contact.target.name}`
+        : contact?.kind === "hole" ? `${contact.target.id + 1}번 구멍 진입 예상` : "";
+      this.settings.onAimUpdate?.(
+        `힘 ${Math.round(travel / 2)}% · 당김 ${Math.round(pulled)}px · 예상 이동 ${Math.round(distance)}px`,
+        collisionLabel,
+      );
+      trajectory.clear().setVisible(travel >= MIN_SHOT_DISTANCE);
+      if (travel < MIN_SHOT_DISTANCE) return;
+
       const pathEnd = contact ?? end;
-      aimLine.setTo(current.x, current.y, pathEnd.x, pathEnd.y).setVisible(travel >= MIN_SHOT_DISTANCE);
-      pullLine.setTo(current.x, current.y, pointer.x, pointer.y).setVisible(true);
-      if (travel < MIN_SHOT_DISTANCE) {
-        trajectory.clear().setVisible(false);
-        return;
+      const dx = pathEnd.x - current.x;
+      const dy = pathEnd.y - current.y;
+      const length = Math.hypot(dx, dy);
+      if (length > 26) {
+        const ux = dx / length;
+        const uy = dy / length;
+        trajectory.fillStyle(0x116a5f, 1);
+        for (let step = 19; step < length - 16; step += 13) {
+          trajectory.fillCircle(current.x + ux * step, current.y + uy * step, 2.8);
+        }
+        const tipX = pathEnd.x - ux * 12;
+        const tipY = pathEnd.y - uy * 12;
+        const baseX = tipX - ux * 12;
+        const baseY = tipY - uy * 12;
+        trajectory.fillTriangle(tipX, tipY, baseX - uy * 6, baseY + ux * 6, baseX + uy * 6, baseY - ux * 6);
       }
-      drawTrajectory(current.x, current.y, pathEnd.x, pathEnd.y);
-      trajectory.strokeCircle(end.x, end.y, 9);
+      trajectory.lineStyle(7, 0xfffaf0, 0.95).strokeCircle(end.x, end.y, 11);
+      trajectory.lineStyle(3, 0x116a5f, 1).strokeCircle(end.x, end.y, 11);
       if (contact) {
-        trajectory.lineStyle(4, 0xa93e20, 1);
-        trajectory.strokeCircle(contact.target.x, contact.target.y, contact.kind === "hole" ? 31 : 23);
-      }
-    };
-    const drawTrajectory = (
-      startX: number,
-      startY: number,
-      endX: number,
-      endY: number,
-    ) => {
-      trajectory.clear().setVisible(true);
-      const length = Math.hypot(endX - startX, endY - startY);
-      const unitX = (endX - startX) / (length || 1);
-      const unitY = (endY - startY) / (length || 1);
-      trajectory.lineStyle(2, 0x1359ae, 1);
-      for (let distance = 25; distance < length - 10; distance += 25) {
-        const x = startX + unitX * distance;
-        const y = startY + unitY * distance;
-        trajectory.lineBetween(x - unitY * 5, y + unitX * 5, x + unitY * 5, y - unitX * 5);
+        trajectory.lineStyle(3, 0xa93e20, 1);
+        trajectory.strokeCircle(contact.target.x, contact.target.y, contact.kind === "hole" ? 29 : 23);
       }
     };
     this.input.on("pointerdown", (pointer: Phaser.Input.Pointer) => {
@@ -261,7 +244,7 @@ export class Game extends Scene {
     const shoot = (pointer: Phaser.Input.Pointer) => {
       const aim = this.aim;
       if (!aim || aim.pointerId !== pointer.id || (!pointer.wasTouch && pointer.button !== 0)) return;
-      this.cancelAim(aimLine, pullLine, trajectory, powerText);
+      this.cancelAim(trajectory);
       if (pointer.wasCanceled || Math.hypot(pointer.x - aim.x, pointer.y - aim.y) < MIN_PULL_DISTANCE) return;
       const snapshot = system.getSnapshot();
       const current = snapshot.marbles.find((marble) => marble.id === snapshot.turn);
@@ -304,7 +287,7 @@ export class Game extends Scene {
       this.input.off("pointerup");
       this.input.off("pointerupoutside");
     });
-    const onBlur = () => this.cancelAim(aimLine, pullLine, trajectory, powerText);
+    const onBlur = () => this.cancelAim(trajectory);
     window.addEventListener("blur", onBlur);
     this.cleanup.push(() => window.removeEventListener("blur", onBlur));
     this.events.once("shutdown", () => this.cleanupScene());
@@ -320,17 +303,10 @@ export class Game extends Scene {
     this.system?.destroy();
   }
 
-  private cancelAim(
-    aimLine: Phaser.GameObjects.Line,
-    pullLine: Phaser.GameObjects.Line,
-    trajectory: Phaser.GameObjects.Graphics,
-    powerText: Phaser.GameObjects.Text,
-  ) {
+  private cancelAim(trajectory: Phaser.GameObjects.Graphics) {
     this.aim = undefined;
-    aimLine.setVisible(false);
-    pullLine.setVisible(false);
     trajectory.clear().setVisible(false);
-    powerText.setVisible(false);
+    this.settings.onAimUpdate?.();
   }
 
   private render(
@@ -370,7 +346,13 @@ export class Game extends Scene {
             .setDepth(2),
         );
       });
-      args.holes.forEach((hole) => this.add.image(hole.x, hole.y, "hole"));
+      const holes = this.add.graphics();
+      for (const { x, y } of args.holes) {
+        holes.fillStyle(0x573520, 0.3).fillCircle(x, y + 2, 22);
+        holes.fillStyle(0xffe8bd).fillCircle(x, y, 21);
+        holes.fillStyle(0x8d5a39).fillCircle(x, y - 1, 17.5);
+        holes.fillStyle(0x342219).fillCircle(x, y - 2, 14);
+      }
     }
 
     const current = args.marbles.find((marble) => marble.id === args.turn);

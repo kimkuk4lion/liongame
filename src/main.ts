@@ -30,6 +30,7 @@ export type GameSettings = {
   rematchReady?: boolean;
   onHudUpdate?: (state: RenderArgs) => void;
   onHudNotice?: (message: string) => void;
+  onAimUpdate?: (metrics?: string, contact?: string) => void;
   onFinished?: (marbles: Marble[], winner?: Marble) => void;
   onReady?: () => void;
   onExit?: () => void;
@@ -1094,10 +1095,16 @@ function start(settings: GameSettings, showGuide = true) {
     <section class="arena-frame" aria-label="구슬 경기판">
       <p class="arena-turn" id="arena-turn"></p>
       <div id="arena-board"></div>
+      <div class="arena-aim" aria-label="조준 정보">
+        <div class="arena-aim-values" hidden><span></span><small></small></div>
+      </div>
     </section>`;
   arena.querySelector(".arena-title")!.append(menu);
   root.append(arena);
   const frame = arena.querySelector<HTMLElement>(".arena-frame")!;
+  const aimValues = frame.querySelector<HTMLElement>(".arena-aim-values")!;
+  const aimMetrics = aimValues.querySelector("span")!;
+  const aimContact = aimValues.querySelector("small")!;
   const backgroundSkinStyle = findSkin(backgroundSkin, "background");
   if (backgroundSkinStyle) {
     const [top, bottom] = backgroundSkinStyle.colors;
@@ -1279,6 +1286,11 @@ function start(settings: GameSettings, showGuide = true) {
     onHudUpdate,
     onHudNotice: (message) => {
       turnStatus.textContent = message;
+    },
+    onAimUpdate: (metrics, contact) => {
+      aimValues.hidden = !metrics;
+      aimMetrics.textContent = metrics ?? "";
+      aimContact.textContent = contact ?? "";
     },
     onFinished,
     onReady: () => {

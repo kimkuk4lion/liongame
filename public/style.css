@@ -257,7 +257,7 @@ body:has(.game-active) { overflow: hidden; overscroll-behavior: none; }
 .arena-frame {
   position: relative;
   display: grid;
-  grid-template-rows: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) 40px;
   min-height: 0;
   overflow: hidden;
   border: 2px solid var(--line);
@@ -283,6 +283,19 @@ body:has(.game-active) { overflow: hidden; overscroll-behavior: none; }
 .arena-turn:empty { display: none; }
 #arena-board { position: relative; min-width: 0; min-height: 0; }
 #arena-board canvas { display: block; touch-action: none; }
+.arena-aim { display: grid; place-items: center; min-width: 0; padding-inline: 6px; }
+.arena-aim-values {
+  display: grid;
+  justify-items: center;
+  max-width: 100%;
+  padding: 3px 10px;
+  border-radius: 10px;
+  background: #574239;
+  color: #fffaf5;
+  font-size: clamp(.69rem, 3vw, .8125rem);
+  font-variant-numeric: tabular-nums;
+}
+.arena-aim-values small { max-width: 100%; color: #ffdfad; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 @media (max-width: 600px) and (orientation: portrait) {
   .arena-shell {
