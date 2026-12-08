@@ -4,7 +4,7 @@ import { Server } from "socket.io";
 import { createAccounts } from "./accounts.mjs";
 import { chooseAiShot } from "./ai-opponent.mjs";
 import { firstShotContact } from "./shot-contact.mjs";
-import { DEFAULT_HOLES, randomHoles, validHoleCount } from "./round-layout.mjs";
+import { arenaForCycles, contractArena, DEFAULT_HOLES, randomHoles, validHoleCount } from "./round-layout.mjs";
 
 const port = Number(process.env.PORT) || 3001;
 const origins = (process.env.CORS_ORIGIN ||
@@ -28,8 +28,6 @@ const publicLobby = "multiplayer-lobby";
 const socketRooms = new Map();
 const TURN_LIMITS = { easy: 15_000, normal: 10_000, hard: 6_000 };
 const RECONNECT_GRACE_MS = 30_000;
-const WIDTH = 600;
-const HEIGHT = 1300;
 const MAX_MOVE_DISTANCE = 200;
 const MIN_COORDINATE = 10;
 const PUSH_DISTANCE_BASE = 20;
@@ -163,6 +161,8 @@ function snapshot(room) {
             ? "moving"
             : "wait_move",
     marbles: room.state.marbles,
+    arena: room.state.arena,
+    holes: room.state.holes,
     winnerId: room.state.winnerId,
   };
 }
@@ -176,6 +176,7 @@ function resetGameState(room) {
   room.gameId += 1;
   room.version = 0;
   room.turnId = 1;
+  room.completedCycles = 0;
   room.turnPlayerId = room.players[0]?.id;
   room.deadline = Date.now() + TURN_LIMITS[room.difficulty];
   room.moving = false;
@@ -185,6 +186,7 @@ function resetGameState(room) {
   room.aiMovesAt = undefined;
   room.state = {
     winnerId: undefined,
+    arena: arenaForCycles(0),
     holes: randomHoles(room.holeCount),
     marbles: room.players.map((player, index) => ({
       id: player.id,
@@ -202,6 +204,17 @@ function resetGameState(room) {
   };
 }
 
+function setNextTurn(room, next) {
+  const currentIndex = room.players.findIndex((player) => player.id === room.turnPlayerId);
+  const nextIndex = room.players.findIndex((player) => player.id === next);
+  if (nextIndex <= currentIndex) {
+    room.completedCycles += 1;
+    contractArena(room.state, room.completedCycles);
+  }
+  room.turnPlayerId = next;
+  room.turnId += 1;
+}
+
 function advanceTurn(roomId, room) {
   if (room.status !== "playing" || room.moving || room.paused) return;
   const next = nextAlive(room, room.turnPlayerId);
@@ -209,8 +222,7 @@ function advanceTurn(roomId, room) {
     finishGame(roomId, room);
     return;
   }
-  room.turnPlayerId = next;
-  room.turnId += 1;
+  setNextTurn(room, next);
   room.aiMovesAt = room.soloMode === "single" && next === 1 ? Date.now() + 1700 : undefined;
   room.deadline = Date.now() + TURN_LIMITS[room.difficulty];
   room.version += 1;
@@ -222,6 +234,7 @@ function applyShot(id, room, current, x, y, distance, requestId) {
   const startX = current.x;
   const startY = current.y;
   const holes = room.state.holes;
+  const { left, top, right, bottom } = room.state.arena;
   const contact = firstShotContact(current, { x, y }, room.state.marbles, holes[current.hole]);
   current.x = x;
   current.y = y;
@@ -254,13 +267,13 @@ function applyShot(id, room, current, x, y, distance, requestId) {
       const pushDistance = PUSH_DISTANCE_BASE + force * PUSH_DISTANCE_PER_FORCE;
       other.x = clamp(
         other.x + directionX * pushDistance,
-        MIN_COORDINATE,
-        WIDTH - MIN_COORDINATE,
+        left + MIN_COORDINATE,
+        right - MIN_COORDINATE,
       );
       other.y = clamp(
         other.y + directionY * pushDistance,
-        MIN_COORDINATE,
-        HEIGHT - MIN_COORDINATE,
+        top + MIN_COORDINATE,
+        bottom - MIN_COORDINATE,
       );
     }
   } else if (contact?.kind === "hole" && current.alive) {
@@ -337,8 +350,7 @@ function resumeIfReady(roomId, room) {
       finishGame(roomId, room);
       return;
     }
-    room.turnPlayerId = next;
-    room.turnId += 1;
+    setNextTurn(room, next);
     room.pausedRemainingMs = TURN_LIMITS[room.difficulty];
   }
   room.paused = false;
@@ -383,8 +395,7 @@ function eliminatePlayer(roomId, room, player, reason) {
       publish(roomId);
       return;
     }
-    room.turnPlayerId = next;
-    room.turnId += 1;
+    setNextTurn(room, next);
     room.deadline = Date.now() + TURN_LIMITS[room.difficulty];
     room.pausedRemainingMs = TURN_LIMITS[room.difficulty];
   }
@@ -487,7 +498,7 @@ setInterval(() => {
       room.aiMovesAt = undefined;
       const [opponent, ai] = room.state.marbles;
       const shot = chooseAiShot(ai, opponent, room.state.holes, room.aiDifficulty, {
-        width: WIDTH, height: HEIGHT, pushBase: PUSH_DISTANCE_BASE, pushPerForce: PUSH_DISTANCE_PER_FORCE,
+        arena: room.state.arena, pushBase: PUSH_DISTANCE_BASE, pushPerForce: PUSH_DISTANCE_PER_FORCE,
       });
       if (shot) applyShot(roomId, room, ai, shot.x, shot.y, Math.hypot(shot.x - ai.x, shot.y - ai.y));
       else advanceTurn(roomId, room);
@@ -797,11 +808,13 @@ io.on("connection", (socket) => {
     const x = payload?.x;
     const y = payload?.y;
     const requestId = validRequestId(payload?.requestId) ? payload.requestId : "";
+    const arena = room?.state?.arena;
     const hasValidCoordinates =
+      arena &&
       typeof x === "number" &&
       typeof y === "number" &&
-      finiteCoordinate(x, 10, WIDTH - 10) &&
-      finiteCoordinate(y, 10, HEIGHT - 10);
+      finiteCoordinate(x, arena.left + MIN_COORDINATE, arena.right - MIN_COORDINATE) &&
+      finiteCoordinate(y, arena.top + MIN_COORDINATE, arena.bottom - MIN_COORDINATE);
     const current = room?.state.marbles.find((marble) => marble.id === room.turnPlayerId);
     const distance =
       current && hasValidCoordinates ? Math.hypot(x - current.x, y - current.y) : Infinity;

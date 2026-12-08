@@ -6,6 +6,7 @@ import {
   PUSH_DISTANCE_PER_FORCE,
   TURN_SECONDS,
 } from "./constants";
+import { arenaForCycles, contractArena, type ArenaBounds } from "../server/round-layout.mjs";
 
 export type Hole = { id: number; x: number; y: number };
 
@@ -29,6 +30,7 @@ export type RenderArgs = {
   turn: number;
   marbles: Marble[];
   holes: readonly Hole[];
+  arena: ArenaBounds;
   state: GameState;
   remainingSeconds: number;
   winner?: Marble;
@@ -59,6 +61,9 @@ const PUSH_DURATION_MS = 850;
 
 export class System {
   private turn = 0;
+  private completedCycles = 0;
+  private arena = arenaForCycles(0);
+  private holes: Hole[];
   private readonly marbles: Marble[];
   private state: GameState = "wait_move";
   private remainingSeconds: number;
@@ -80,8 +85,9 @@ export class System {
     private readonly serverControlled = false,
     private readonly onImpact?: (impact: ShotImpact) => void,
     private readonly turnSeconds: number = TURN_SECONDS.normal,
-    private readonly holes: readonly Hole[] = HOLES,
+    holes: readonly Hole[] = HOLES,
   ) {
+    this.holes = [...holes];
     this.remainingSeconds = this.lastRenderedSeconds = turnSeconds;
     this.marbles = playerIds.map((id, i) => ({
       id,
@@ -124,8 +130,8 @@ export class System {
       x = randomNumber(x - MOVE_RANDOM, x + MOVE_RANDOM);
       y = randomNumber(y - MOVE_RANDOM, y + MOVE_RANDOM);
     }
-    x = clamp(x, 10, GAME_WIDTH - 10);
-    y = clamp(y, 10, GAME_HEIGHT - 10);
+    x = clamp(x, this.arena.left + 10, this.arena.right - 10);
+    y = clamp(y, this.arena.top + 10, this.arena.bottom - 10);
     this.state = "moving";
     marble.inHole = false;
     const startX = marble.x;
@@ -157,6 +163,7 @@ export class System {
     return {
       turn: this.turn,
       holes: this.holes,
+      arena: this.arena,
       marbles: this.marbles,
       state: this.state === "wait_move" && this.serverAnimatingTurn ? "moving" : this.state,
       remainingSeconds: this.remainingSeconds,
@@ -202,9 +209,13 @@ export class System {
     pausedRemainingMs?: number;
     state: GameState;
     marbles: Marble[];
+    arena?: ArenaBounds;
+    holes?: Hole[];
     winnerId?: number;
   }) {
     if (this.destroyed) return;
+    if (state.arena) this.arena = state.arena;
+    if (state.holes) this.holes = state.holes;
     this.serverMarbles = state.marbles;
     const previousPositions = new Map(
       this.marbles.map((marble) => [marble.id, { x: marble.x, y: marble.y }]),
@@ -287,6 +298,13 @@ export class System {
       const nextTurn = (currentIndex + offset) % this.marbles.length;
       if (!this.marbles[nextTurn].alive) continue;
       this.turn = this.marbles[nextTurn].id;
+      if (nextTurn <= currentIndex) {
+        this.completedCycles += 1;
+        const layout = { arena: this.arena, marbles: this.marbles, holes: this.holes };
+        contractArena(layout, this.completedCycles);
+        this.arena = layout.arena;
+        this.holes = layout.holes;
+      }
       this.turnStartedAt = Date.now();
       this.remainingSeconds = this.turnSeconds;
       return;
@@ -313,8 +331,8 @@ export class System {
       const directionX = collisionLength > 0 ? collisionX / collisionLength : shotX / shotLength;
       const directionY = collisionLength > 0 ? collisionY / collisionLength : shotY / shotLength;
       const pushDistance = PUSH_DISTANCE_BASE + force * PUSH_DISTANCE_PER_FORCE;
-      let targetX = clamp(other.x + directionX * pushDistance, 10, GAME_WIDTH - 10);
-      let targetY = clamp(other.y + directionY * pushDistance, 10, GAME_HEIGHT - 10);
+      const targetX = clamp(other.x + directionX * pushDistance, this.arena.left + 10, this.arena.right - 10);
+      const targetY = clamp(other.y + directionY * pushDistance, this.arena.top + 10, this.arena.bottom - 10);
       if (marble.lion) {
         other.alive = false;
         marble.score += 2;

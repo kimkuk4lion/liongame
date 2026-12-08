@@ -11,6 +11,8 @@ const MIN_PULL_DISTANCE = 6;
 const MIN_SHOT_DISTANCE = 8;
 
 type TurnHud = {
+  boundary: Phaser.GameObjects.Graphics;
+  holes: Phaser.GameObjects.Graphics;
   activeRing: Phaser.GameObjects.Graphics;
   goalRing: Phaser.GameObjects.Arc;
   goalNumber: Phaser.GameObjects.Text;
@@ -26,6 +28,7 @@ export class Game extends Scene {
   private latestVersion = 0;
   private aborted = false;
   private resultShown = false;
+  private arenaStage = -1;
   private abortTimer: number | undefined;
   private readonly cleanup: (() => void)[] = [];
   private skinTextures = new Map<number, string | undefined>();
@@ -78,7 +81,11 @@ export class Game extends Scene {
       stroke: "#192c25",
       strokeThickness: 3,
     }).setOrigin(0.5).setDepth(3);
-    const hud = { activeRing, goalRing, goalNumber };
+    const hud = {
+      activeRing, goalRing, goalNumber,
+      boundary: this.add.graphics().setDepth(-4),
+      holes: this.add.graphics(),
+    };
     const trajectory = this.add.graphics().setDepth(4).setVisible(false);
     const playerIds =
       this.settings.playerIds ??
@@ -191,7 +198,7 @@ export class Game extends Scene {
       const snapshot = system.getSnapshot();
       const current = snapshot.marbles.find((marble) => marble.id === snapshot.turn);
       if (!current) return;
-      const { x, y, pulled, travel } = aimTarget(current, pointer);
+      const { x, y, pulled, travel } = aimTarget(current, pointer, snapshot.arena);
       const contact = travel >= MIN_SHOT_DISTANCE
         ? firstShotContact(current, { x, y }, system.getShotMarbles(), snapshot.holes[current.hole])
         : undefined;
@@ -254,7 +261,7 @@ export class Game extends Scene {
         (this.settings.mode !== "practice" && current.id !== this.settings.playerId)
       )
         return;
-      const { x, y, travel } = aimTarget(current, pointer);
+      const { x, y, travel } = aimTarget(current, pointer, snapshot.arena);
       if (travel < MIN_SHOT_DISTANCE) return;
       if (this.socket) {
         if (!this.socket.connected) return;
@@ -315,7 +322,7 @@ export class Game extends Scene {
     labels: Phaser.GameObjects.Text[],
     lionBadges: Phaser.GameObjects.Graphics[],
     skinRings: Phaser.GameObjects.Arc[],
-    { activeRing, goalRing, goalNumber }: TurnHud,
+    { activeRing, goalRing, goalNumber, boundary, holes }: TurnHud,
   ) {
     if (marbleImages.length === 0) {
       const playerIds = this.settings.playerIds ?? args.marbles.map((marble) => marble.id);
@@ -346,7 +353,20 @@ export class Game extends Scene {
             .setDepth(2),
         );
       });
-      const holes = this.add.graphics();
+    }
+    if (this.arenaStage !== args.arena.stage) {
+      const { stage, left, top, right, bottom } = args.arena;
+      this.arenaStage = stage;
+      boundary.clear();
+      if (stage > 0) {
+        boundary.fillStyle(0x422d2a, 0.42)
+          .fillRect(0, 0, GAME_WIDTH, top)
+          .fillRect(0, bottom, GAME_WIDTH, GAME_HEIGHT - bottom)
+          .fillRect(0, top, left, bottom - top)
+          .fillRect(right, top, GAME_WIDTH - right, bottom - top);
+        boundary.lineStyle(5, 0x9f4428, 1).strokeRect(left, top, right - left, bottom - top);
+      }
+      holes.clear();
       for (const { x, y } of args.holes) {
         holes.fillStyle(0x573520, 0.3).fillCircle(x, y + 2, 22);
         holes.fillStyle(0xffe8bd).fillCircle(x, y, 21);
@@ -388,12 +408,12 @@ export class Game extends Scene {
   }
 }
 
-function aimTarget(marble: Marble, pointer: Phaser.Input.Pointer) {
+function aimTarget(marble: Marble, pointer: Phaser.Input.Pointer, arena: RenderArgs["arena"]) {
   const dx = marble.x - pointer.x;
   const dy = marble.y - pointer.y;
   const pulled = Math.hypot(dx, dy);
   const scale = Math.min(200, pulled * AIM_SENSITIVITY) / (pulled || 1);
-  const x = Phaser.Math.Clamp(marble.x + dx * scale, 10, GAME_WIDTH - 10);
-  const y = Phaser.Math.Clamp(marble.y + dy * scale, 10, GAME_HEIGHT - 10);
+  const x = Phaser.Math.Clamp(marble.x + dx * scale, arena.left + 10, arena.right - 10);
+  const y = Phaser.Math.Clamp(marble.y + dy * scale, arena.top + 10, arena.bottom - 10);
   return { x, y, pulled, travel: Math.hypot(x - marble.x, y - marble.y) };
 }

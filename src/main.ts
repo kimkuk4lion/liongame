@@ -1156,7 +1156,7 @@ function start(settings: GameSettings, showGuide = true) {
   const leaderName = arena.querySelector<HTMLElement>("#arena-leader")!;
   const leaderScore = arena.querySelector<HTMLElement>("#arena-leader-score")!;
   const turnStatus = arena.querySelector<HTMLElement>("#arena-turn")!;
-  const onHudUpdate = ({ turn, marbles, holes, state, remainingSeconds }: RenderArgs) => {
+  const onHudUpdate = ({ turn, marbles, holes, arena, state, remainingSeconds }: RenderArgs) => {
     const current = marbles.find((marble) => marble.id === turn);
     const mine =
       settings.mode !== "practice"
@@ -1184,7 +1184,7 @@ function start(settings: GameSettings, showGuide = true) {
         : state === "paused"
           ? "재접속을 기다리는 중"
           : current
-            ? `${settings.mode !== "practice" && current.id === settings.playerId ? "내 차례" : settings.mode === "single" ? "AI 차례" : `${current.name}님의 차례`} · ${progress}`
+            ? `${settings.mode !== "practice" && current.id === settings.playerId ? "내 차례" : settings.mode === "single" ? "AI 차례" : `${current.name}님의 차례`} · ${progress}${arena.stage ? ` · 축소 ${arena.stage}단계` : ""}`
             : "";
   };
   const onFinished = (marbles: Marble[], winner?: Marble) => {
@@ -1346,7 +1346,7 @@ function start(settings: GameSettings, showGuide = true) {
       guide.className = "game-guide";
       guide.setAttribute("role", "status");
       guide.innerHTML = `<strong>게임 방법</strong>
-        <span>내 차례에 구슬을 누르고, 보낼 방향의 반대로 당겼다가 놓으세요.</span>`;
+        <span>구슬을 보낼 방향의 반대로 당겼다가 놓으세요. 차례가 두 바퀴 돌 때마다 경기장이 줄고 구멍 위치가 바뀝니다.</span>`;
       frame.append(guide);
       guideTimer = window.setTimeout(removeGuide, 4000);
     },
