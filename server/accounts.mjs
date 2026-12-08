@@ -1,7 +1,13 @@
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "./generated/prisma/client.mts";
-import { MULTI_WIN_REWARD, PRACTICE_REWARD, SKIN_PRICE, findSkin } from "./skins.mjs";
+import { MULTI_WIN_REWARD, PRACTICE_REWARD, SINGLE_REWARD, SKIN_PRICE, findSkin } from "./skins.mjs";
+
+const roundRewards = {
+  practice: { field: "practiceGames", rule: PRACTICE_REWARD },
+  single: { field: "singleGames", rule: SINGLE_REWARD },
+  multi: { field: "multiWins", rule: MULTI_WIN_REWARD },
+};
 
 const sessionSeconds = 30 * 24 * 60 * 60;
 const loginSeconds = 600;
@@ -223,11 +229,11 @@ export async function createAccounts({
     }
     if (req.method === "GET" && url.pathname === "/api/leaderboard") {
       const mode = url.searchParams.get("mode");
-      if (mode !== "practice" && mode !== "multi") return json(res, 400, { error: "게임 모드를 선택해 주세요." });
+      if (mode !== "single" && mode !== "multi") return json(res, 400, { error: "게임 모드를 선택해 주세요." });
       if (!db) return json(res, 503, { error: "순위표 데이터베이스가 연결되지 않았습니다." });
       const rows = await db.$queryRaw`
         WITH totals AS (
-          SELECT member_id, CASE WHEN ${mode} = 'practice' THEN max(score) ELSE count(*) END AS value
+          SELECT member_id, CASE WHEN ${mode} = 'single' THEN max(score) ELSE count(*) END AS value
           FROM lion_results WHERE mode = ${mode} GROUP BY member_id
         )
         SELECT dense_rank() OVER (ORDER BY value DESC) AS rank, m.nickname, value
@@ -246,7 +252,7 @@ export async function createAccounts({
     const row = await db.member.findUnique({
       where: { id: memberId },
       select: {
-        points: true, practiceGames: true, multiWins: true, backgroundSkin: true, marbleSkin: true,
+        points: true, practiceGames: true, singleGames: true, multiWins: true, backgroundSkin: true, marbleSkin: true,
         skins: { select: { skinId: true } },
       },
     });
@@ -255,8 +261,10 @@ export async function createAccounts({
       points: row.points,
       price: SKIN_PRICE,
       practiceGames: row.practiceGames,
+      singleGames: row.singleGames,
       multiWins: row.multiWins,
       practiceReward: PRACTICE_REWARD,
+      singleReward: SINGLE_REWARD,
       multiWinReward: MULTI_WIN_REWARD,
       owned: row.skins.map(({ skinId }) => skinId).filter((id) => findSkin(id)),
       equipped: { background: row.backgroundSkin, marble: row.marbleSkin },
@@ -318,7 +326,7 @@ export async function createAccounts({
     return json(res, 404, { error: "요청을 찾을 수 없습니다." });
   }
 
-  // Saves a finished round once and awards points: practice rounds count completed games,
+  // Saves a finished round once and awards points: solo rounds count completed games,
   // multiplayer rounds count wins. Returns the reward only when this call recorded the round.
   async function record(roundId, memberId, mode, score) {
     if (!db || !memberId) return null;
@@ -328,8 +336,7 @@ export async function createAccounts({
         skipDuplicates: true,
       });
       if (!count) return null;
-      const field = mode === "practice" ? "practiceGames" : "multiWins";
-      const rule = mode === "practice" ? PRACTICE_REWARD : MULTI_WIN_REWARD;
+      const { field, rule } = roundRewards[mode];
       const counted = await tx.member.update({
         where: { id: memberId },
         data: { [field]: { increment: 1 } },

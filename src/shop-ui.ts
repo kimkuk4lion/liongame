@@ -5,8 +5,10 @@ type ShopState = {
   points: number;
   price: number;
   practiceGames: number;
+  singleGames: number;
   multiWins: number;
   practiceReward: { every: number; points: number };
+  singleReward: { every: number; points: number };
   multiWinReward: { every: number; points: number };
   owned: string[];
   equipped: { background: string | null; marble: string | null };
@@ -33,6 +35,7 @@ export function showShop(
           <p class="shop-points"><span>보유 포인트</span><strong id="shop-points">—</strong></p>
           <ul class="shop-progress">
             <li id="shop-practice-progress"></li>
+            <li id="shop-single-progress"></li>
             <li id="shop-multi-progress"></li>
           </ul>
         </section>
@@ -55,6 +58,7 @@ export function showShop(
   const back = root.querySelector<HTMLButtonElement>("#shop-back")!;
   const points = root.querySelector<HTMLElement>("#shop-points")!;
   const practiceProgress = root.querySelector<HTMLElement>("#shop-practice-progress")!;
+  const singleProgress = root.querySelector<HTMLElement>("#shop-single-progress")!;
   const multiProgress = root.querySelector<HTMLElement>("#shop-multi-progress")!;
   const marbleTab = root.querySelector<HTMLButtonElement>("#shop-tab-marble")!;
   const backgroundTab = root.querySelector<HTMLButtonElement>("#shop-tab-background")!;
@@ -80,9 +84,12 @@ export function showShop(
     const current = state;
     points.textContent = `${current.points.toLocaleString("ko-KR")}P`;
     const { every: practiceEvery, points: practicePoints } = current.practiceReward;
+    const { every: singleEvery, points: singlePoints } = current.singleReward;
     const { every: multiEvery, points: multiPoints } = current.multiWinReward;
     practiceProgress.textContent =
       `연습 모드 완료 ${current.practiceGames % practiceEvery}/${practiceEvery} · 달성 시 ${practicePoints}P`;
+    singleProgress.textContent =
+      `싱글 플레이 완료 ${current.singleGames % singleEvery}/${singleEvery} · 달성 시 ${singlePoints}P`;
     multiProgress.textContent =
       `멀티플레이 우승 ${current.multiWins % multiEvery}/${multiEvery} · 달성 시 ${multiPoints}P`;
     const skins: Skin[] = tab === "marble" ? MARBLE_SKINS : BACKGROUND_SKINS;

@@ -235,7 +235,7 @@ export class Game extends Scene {
       const snapshot = system.getSnapshot();
       const current = snapshot.marbles.find((marble) => marble.id === snapshot.turn);
       if (!current || !current.alive || snapshot.state !== "wait_move" || snapshot.remainingSeconds === 0) return;
-      if (this.settings.mode === "multi" && current.id !== this.settings.playerId) return;
+      if (this.settings.mode !== "practice" && current.id !== this.settings.playerId) return;
       if (Math.hypot(pointer.x - current.x, pointer.y - current.y) > 40) return;
       this.aim = { pointerId: pointer.id, turn: current.id, x: pointer.x, y: pointer.y };
       updateAim(pointer);
@@ -251,7 +251,7 @@ export class Game extends Scene {
       if (
         !current || snapshot.state !== "wait_move" || snapshot.remainingSeconds === 0 ||
         aim.turn !== snapshot.turn ||
-        (this.settings.mode === "multi" && current?.id !== this.settings.playerId)
+        (this.settings.mode !== "practice" && current.id !== this.settings.playerId)
       )
         return;
       const { x, y, travel } = aimTarget(current, pointer);

@@ -10,7 +10,8 @@ import { findSkin } from "../server/skins.mjs";
 import { recordBestScore } from "./best-score";
 
 export type GameSettings = {
-  mode: "practice" | "multi";
+  mode: "practice" | "multi" | "single";
+  aiDifficulty?: Difficulty;
   playerCount: number;
   names: string[];
   playerIds?: number[];
@@ -47,6 +48,7 @@ type LobbyRoom = {
   holeCount: number;
 };
 const ROOMS_PER_PAGE = 5;
+const aiOptions = '<option value="easy">쉬움</option><option value="normal" selected>중간</option><option value="hard">어려움</option>';
 const difficultyLabels: Record<Difficulty, string> = {
   easy: "쉬움",
   normal: "보통",
@@ -82,6 +84,7 @@ type GameStartPayload = {
   turnId: number;
   deadline?: number;
   difficulty?: Difficulty;
+  aiDifficulty?: Difficulty;
   holes?: Hole[];
   hostId?: number;
   rematchReady?: boolean;
@@ -150,6 +153,11 @@ async function showLobby(notice = "") {
         </section>
         <section class="mode-grid" aria-label="게임 모드">
           <article class="panel mode-card">
+            <h2>싱글 플레이</h2>
+            <p>난이도를 선택하고 AI 구슬 하나와 1대1로 대결하세요.</p>
+            <button id="single" type="button">AI 대전 시작</button>
+          </article>
+          <article class="panel mode-card">
             <h2>연습 모드</h2>
             <p>구슬 4개로 조준과 힘 조절을 익혀보세요.</p>
             <button id="practice" type="button">연습 시작</button>
@@ -174,6 +182,7 @@ async function showLobby(notice = "") {
   root.querySelector("#account-nickname")!.textContent = session.member.nickname;
   status.textContent = notice;
   practice.onclick = () => showPracticeSetup(root);
+  root.querySelector<HTMLButtonElement>("#single")!.onclick = () => showSingleSetup(root);
   multi.onclick = () => showMultiplayer(root);
   root.querySelector("#my-page")?.addEventListener("click", () => {
     socket?.disconnect();
@@ -208,6 +217,33 @@ async function showLobby(notice = "") {
   root.querySelector("#shop")?.addEventListener("click", openShop);
 }
 
+function showSingleSetup(root: HTMLElement) {
+  root.innerHTML = `
+    <main class="lobby"><div class="flow">
+      <button id="single-back" class="back-button" type="button">← 메인으로</button>
+      <h1>싱글 플레이</h1>
+      <form id="single-settings" class="panel">
+        <label for="single-ai">AI 난이도</label>
+        <select id="single-ai" name="difficulty">${aiOptions}</select>
+        <label for="single-holes">구멍 개수</label>
+        <select id="single-holes" name="holeCount">${holeOptions}</select>
+        <button type="submit">1대1 시작</button>
+        <p class="status" role="status"></p>
+      </form>
+    </div></main>`;
+  root.querySelector<HTMLButtonElement>("#single-back")!.onclick = () => void showLobby();
+  const form = root.querySelector<HTMLFormElement>("#single-settings")!;
+  const button = form.querySelector("button")!;
+  const status = form.querySelector("p")!;
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    if (button.disabled) return;
+    const values = new FormData(form);
+    button.disabled = true;
+    void startSolo("single", button, status, String(values.get("difficulty")), Number(values.get("holeCount")));
+  };
+}
+
 function showPracticeSetup(root: HTMLElement) {
   root.innerHTML = `
     <main class="lobby"><div class="flow">
@@ -233,7 +269,8 @@ function showPracticeSetup(root: HTMLElement) {
     if (button.disabled) return;
     const values = new FormData(form);
     button.disabled = true;
-    void startRankedPractice(
+    void startSolo(
+      "practice",
       button,
       status,
       String(values.get("difficulty")),
@@ -242,7 +279,8 @@ function showPracticeSetup(root: HTMLElement) {
   };
 }
 
-async function startRankedPractice(
+async function startSolo(
+  mode: "single" | "practice",
   button: HTMLButtonElement,
   status: HTMLElement,
   difficulty: string,
@@ -253,25 +291,26 @@ async function startRankedPractice(
   current.on("connect_error", (error) => {
     if (button.isConnected && error.message === "AUTH_REQUIRED") openLoginPage();
   });
-  status.textContent = "순위에 반영되는 연습 경기를 준비 중입니다…";
+  const label = mode === "single" ? "싱글 플레이" : "연습 경기";
+  status.textContent = `${label}를 준비 중입니다…`;
   try {
     const result = await current
       .timeout(5000)
-      .emitWithAck("practice:start", { difficulty, holeCount });
+      .emitWithAck(`${mode}:start`, { difficulty, holeCount });
     if (!button.isConnected) {
       current.disconnect();
       return;
     }
-    if (!result?.ok) throw new Error(result?.error || "연습 경기를 시작할 수 없습니다.");
+    if (!result?.ok) throw new Error(result?.error || `${label}를 시작할 수 없습니다.`);
     const round: GameStartPayload = result.round;
     screen = "playing";
     current.on("disconnect", () => {
       if (socket === current && screen === "playing") {
-        showLobby("연습 경기 연결이 끊겼습니다.");
+        showLobby(`${label} 연결이 끊겼습니다.`);
       }
     });
     start({
-      mode: "practice",
+      mode,
       playerCount: round.players.length,
       names: round.players.map((player) => player.name),
       marbleSkins: round.players.map((player) => player.skin ?? null),
@@ -282,6 +321,7 @@ async function startRankedPractice(
       turnId: round.turnId,
       hostId: round.hostId,
       difficulty: round.difficulty,
+      aiDifficulty: round.aiDifficulty,
       holes: round.holes,
       rematchReady: round.rematchReady,
       initialState: round.state,
@@ -293,7 +333,7 @@ async function startRankedPractice(
     if (button.isConnected) {
       button.disabled = false;
       status.textContent =
-        error instanceof Error ? error.message : "연습 경기를 시작할 수 없습니다.";
+        error instanceof Error ? error.message : `${label}를 시작할 수 없습니다.`;
     }
   }
 }
@@ -981,7 +1021,7 @@ function clearSession() {
 
 type RoundReward = {
   gameId: number;
-  mode: "practice" | "multi";
+  mode: "practice" | "single" | "multi";
   earned: number;
   points: number;
   progress: number;
@@ -991,7 +1031,7 @@ type RoundReward = {
 function rewardMessage({ mode, earned, points, progress, every }: RoundReward) {
   if (earned)
     return `${earned.toLocaleString("ko-KR")} 포인트 획득! 보유 ${points.toLocaleString("ko-KR")}P`;
-  const label = mode === "practice" ? "연습 완료" : "멀티 우승";
+  const label = mode === "single" ? "싱글 완료" : mode === "practice" ? "연습 완료" : "멀티 우승";
   return `${label} ${progress}/${every} · ${every}회 달성 시 500P`;
 }
 
@@ -1027,6 +1067,7 @@ function start(settings: GameSettings, showGuide = true) {
         gameId: data.gameId,
         turnId: data.turnId,
         difficulty: data.difficulty,
+        aiDifficulty: data.aiDifficulty,
         holes: data.holes,
         hostId: data.hostId,
         rematchReady: data.rematchReady,
@@ -1076,7 +1117,7 @@ function start(settings: GameSettings, showGuide = true) {
     '<summary aria-label="경기 메뉴">메뉴</summary><button class="secondary-button" type="button">경기 나가기</button>';
   menu.querySelector("button")!.onclick = () => {
     if (
-      settings.mode === "practice" ||
+      settings.mode !== "multi" ||
       window.confirm("경기에서 나가면 탈락 처리됩니다. 나갈까요?")
     ) {
       leaveRound(onExit);
@@ -1118,7 +1159,7 @@ function start(settings: GameSettings, showGuide = true) {
   const onHudUpdate = ({ turn, marbles, holes, state, remainingSeconds }: RenderArgs) => {
     const current = marbles.find((marble) => marble.id === turn);
     const mine =
-      settings.mode === "multi"
+      settings.mode !== "practice"
         ? marbles.find((marble) => marble.id === settings.playerId)
         : current;
     const leader = marbles.reduce<Marble | undefined>(
@@ -1143,7 +1184,7 @@ function start(settings: GameSettings, showGuide = true) {
         : state === "paused"
           ? "재접속을 기다리는 중"
           : current
-            ? `${settings.mode === "multi" && current.id === settings.playerId ? "내 차례" : `${current.name}님의 차례`} · ${progress}`
+            ? `${settings.mode !== "practice" && current.id === settings.playerId ? "내 차례" : settings.mode === "single" ? "AI 차례" : `${current.name}님의 차례`} · ${progress}`
             : "";
   };
   const onFinished = (marbles: Marble[], winner?: Marble) => {
@@ -1169,8 +1210,8 @@ function start(settings: GameSettings, showGuide = true) {
         <details class="settings-disclosure">
           <summary>다음 경기 설정</summary>
           <div class="room-field">
-            <label for="rematch-difficulty">난이도</label>
-            <select id="rematch-difficulty">${difficultyOptions}</select>
+            <label for="rematch-difficulty">${settings.mode === "single" ? "AI 난이도" : "난이도"}</label>
+            <select id="rematch-difficulty">${settings.mode === "single" ? aiOptions : difficultyOptions}</select>
             <label for="rematch-hole-count">구멍 개수</label>
             <select id="rematch-hole-count">${holeOptions}</select>
           </div>
@@ -1184,6 +1225,9 @@ function start(settings: GameSettings, showGuide = true) {
     rewardTarget.textContent = rewardText;
     rewardTarget.hidden = !rewardText;
     const ranked = marbles.filter((marble) => !marble.eliminated).sort((a, b) => b.score - a.score);
+    if (settings.mode === "single" && winner) {
+      ranked.sort((a, b) => Number(b.id === winner.id) - Number(a.id === winner.id));
+    }
     if (settings.mode === "practice" && accountName && ranked.length) {
       const record = recordBestScore(
         accountName,
@@ -1206,7 +1250,9 @@ function start(settings: GameSettings, showGuide = true) {
     resultTitle.textContent = winner ? `${winner.name}님 우승` : "경기 종료";
     form.querySelector("#result-reason")!.textContent = !winner
       ? "우승자 없음"
-      : ranked.length === 1 && marbles.length > 1
+      : settings.mode === "single"
+        ? "상대 구슬을 탈락시켜 승리"
+        : ranked.length === 1 && marbles.length > 1
         ? "상대 이탈로 승리"
         : ranked.filter((marble) => marble.score === winner.score).length > 1
           ? "동점 시 참가 순서 우선"
@@ -1230,7 +1276,7 @@ function start(settings: GameSettings, showGuide = true) {
     const holeCount = form.querySelector<HTMLSelectElement>("#rematch-hole-count")!;
     const rematch = form.querySelector<HTMLButtonElement>("#rematch")!;
     const status = form.querySelector<HTMLElement>("#rematch-status")!;
-    difficulty.value = settings.difficulty ?? "normal";
+    difficulty.value = (settings.mode === "single" ? settings.aiDifficulty : settings.difficulty) ?? "normal";
     holeCount.value = String(settings.holes?.length ?? DEFAULT_HOLES);
     let pending = false;
     updateActions = () => {
@@ -1250,7 +1296,8 @@ function start(settings: GameSettings, showGuide = true) {
       if (!active || controls.hidden || rematch.disabled) return;
       const selected = difficulty.value as Difficulty;
       if (!currentSocket) {
-        start({ ...settings, difficulty: selected, holes: randomHoles(Number(holeCount.value)) });
+        const nextDifficulty = settings.mode === "single" ? { aiDifficulty: selected } : { difficulty: selected };
+        start({ ...settings, ...nextDifficulty, holes: randomHoles(Number(holeCount.value)) });
         return;
       }
       pending = true;

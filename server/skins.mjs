@@ -1,5 +1,6 @@
 export const SKIN_PRICE = 500;
 export const PRACTICE_REWARD = { every: 5, points: 500 };
+export const SINGLE_REWARD = { every: 3, points: 500 };
 export const MULTI_WIN_REWARD = { every: 3, points: 500 };
 
 export const BACKGROUND_SKINS = [
